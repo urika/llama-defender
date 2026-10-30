@@ -183,4 +183,28 @@ else
   echo "   (start proxy with: ./manage.sh start)"
 fi
 
+# ------------------------------------------------------------
+# archmeta 适应度（S-23 P2 接线，2026-10-31，swe-eval 侧对称件见彼仓
+# .githooks/pre-commit）。按仓 scoping：只跑读本仓文件的 cf3（tdd 凭证链
+# = diagnostics.py/admin_server.py）；rule_fitness WARN-only（registry
+# 权威在 archmeta 仓）。快(<0.3s)/零后端(批期提交安全)/fail-open。
+# 跳过：SKIP_ARCHMETA=1
+# ------------------------------------------------------------
+if [[ "${SKIP_ARCHMETA:-0}" == "1" ]]; then
+  echo "pre-commit: SKIP_ARCHMETA=1 — 跳过 archmeta 适应度"
+else
+  ARCHMETA="${ARCHMETA_HOME:-$HOME/APP/archmeta}"
+  if [[ -f "$ARCHMETA/scripts/contract_fitness.py" ]]; then
+    OUT="$(python3 "$ARCHMETA/scripts/contract_fitness.py" cf3_tdd_credential 2>&1)"
+    if [[ $? -ne 0 ]]; then
+      echo "pre-commit(archmeta): cf3_tdd_credential FAIL——契约漂移，提交阻断（SKIP_ARCHMETA=1 可跳）" >&2
+      echo "$OUT" | tail -6 >&2
+      exit 1
+    fi
+    echo "$OUT" | grep -E '^\[(PASS|FAIL)\]' | head -3
+  else
+    echo "pre-commit(archmeta): 缺席($ARCHMETA)——WARN 放行"
+  fi
+fi
+
 exit 0
