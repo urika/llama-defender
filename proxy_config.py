@@ -1260,6 +1260,38 @@ CONFIG_REGISTRY = {
                "tool_use_id 去重），日志行 test_status= 暴露；纯采集零消息改写，"
                "消费方=swe-eval quality_metrics A4/A5。",
     },
+    "PROXY_FNF_EVIDENCE_ENABLED": {
+        "defaults": {"all": "false"},
+        "type": "bool", "scope": "reloadable",
+        "doc": "F4-a 证据流注入（fnf-f4-design-20261030 v0.1.1 §一）：fnf 升级档"
+               "（count≥3）文本由「计数+禁令」替换为三类证据组合（已试路径清单＋"
+               "测试状态增量＋未尝试方向）；注入按 (path, 证据指纹) 缓存，证据未变"
+               "时升级档沉默（回退基线档）；基线档与 E 阶梯不沉默。",
+    },
+    "PROXY_FNF_ESCALATION_ENABLED": {
+        "defaults": {"all": "false"},
+        "type": "bool", "scope": "reloadable",
+        "doc": "F4-b 饱和升级动作（fnf-f4-design-20261030 v0.1.1 §二）：E1 强制"
+               "验证前置（同路径≥E1 阈值）/E2 思考档位提升（会话干预≥E2 阈值，"
+               "reasoning_effort 上移一档，diff 落日志）/E3 硬断路＋结构化循环"
+               "账本报告（会话干预≥E3 阈值）；沿 _LOOP_ESCALATED 共享饱和账本。",
+    },
+    "PROXY_FNF_E1_PATH_THRESHOLD": {
+        "defaults": {"all": "5"},
+        "type": "int", "scope": "reloadable",
+        "doc": "F4-b E1 触发阈值：同路径 fnf 失败次数（_FNF_SEEN，清零口可逃逸）。",
+    },
+    "PROXY_FNF_E2_SESSION_THRESHOLD": {
+        "defaults": {"all": "10"},
+        "type": "int", "scope": "reloadable",
+        "doc": "F4-b E2 触发阈值：同会话循环干预总次数（_LOOP_ESCALATED 跨工具求和）。",
+    },
+    "PROXY_FNF_E3_SESSION_THRESHOLD": {
+        "defaults": {"all": "16"},
+        "type": "int", "scope": "reloadable",
+        "doc": "F4-b E3 触发阈值：同会话循环干预总次数——硬断路（全摘工具）＋"
+               "结构化报告（已试路径/测试状态轨迹/饱和时刻）供人审或上层调度。",
+    },
     "PROXY_LOOP_BASH_PATH_KEYS_ENABLED": {
         "defaults": {"all": "false"},
         "type": "bool", "scope": "reloadable",

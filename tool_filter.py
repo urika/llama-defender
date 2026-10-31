@@ -1,4 +1,5 @@
 """Auto-extracted tool_filter module."""
+import hashlib
 import os
 import re
 import proxy_state as _ps
@@ -516,13 +517,142 @@ def _fnf_test_status_history(session_id):
     return list(_TEST_STATUS.get(session_id, []))
 
 
+# --- fnf 账本只读访问器（F4-a 证据组合与 F4-b 饱和升级共用的接缝面）---
+
+def _fnf_seen_book(session_id):
+    """会话 fnf 失败账本只读副本（path_norm -> count）。"""
+    return dict(_FNF_SEEN.get((session_id, ""), {}))
+
+
+def _fnf_max_seen_path(session_id):
+    """会话内失败次数最多的路径 → (count, path)；空账本返回 (0, "")。
+
+    并列取字典序最小路径（确定性：同账本同读数，供 E1 文本与判据复用）。"""
+    book = _FNF_SEEN.get((session_id, ""), {})
+    if not book:
+        return 0, ""
+    path = sorted(book.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    return book[path], path
+
+
+def _fnf_tried_summary(book):
+    """已试路径清单文本：「p1(×5)、p2(×2)」——按失败次数降序、路径升序，cap 8。"""
+    items = sorted(book.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+    return "、".join(f"{p}(×{n})" for p, n in items)
+
+
+def _fnf_test_status_delta(session_id):
+    """测试状态增量文本（fnf-f4-design §一②）：最近 ≤3 次摘要轨迹＋判读。
+
+    - 无记录 → 「尚无测试运行记录」
+    - 最近一次全绿 → 「最近测试：全绿（N passed）」
+    - 最近两次 failed 相同且 >0 → 追加「（修改后无改善）」并缀「先运行测试再修改」
+    确定性：同账本同文本。"""
+    hist = _TEST_STATUS.get(session_id, [])
+    if not hist:
+        return "尚无测试运行记录"
+    last = hist[-1]
+    if last["failed"] == 0:
+        return f"最近测试：全绿（{last['passed']} passed）"
+    trail = hist[-3:]
+    parts = []
+    for h in trail:
+        parts.append("全绿" if h["failed"] == 0 else f"{h['failed']} failed")
+    out = "最近测试：" + " → ".join(parts)
+    if len(trail) >= 2 and trail[-1]["failed"] == trail[-2]["failed"]:
+        out += "（修改后无改善）"
+    return out + "；先运行测试再修改"
+
+
+# --- F4-a 证据流注入（fnf-f4-design-20261030.md §一，评审 v0.1.1 通过）---
+# 升级档（count≥3）文本由「计数+禁令」替换为三类证据组合（已试路径清单 /
+# 测试状态增量 / 未尝试方向）；注入按 (session_id, path) -> 证据指纹缓存，
+# 同证据重复 ⇒ 升级档沉默（回退基线档文案，计数 fnf_ev_silent）。
+# 沉默域（§七评审澄清）：仅限「同证据的升级档重复注入」——基线档
+# （count==1/2）与 E 阶梯按计数触发、与证据变化无关，不受本缓存影响。
+_FNF_EV_FP = {}         # (session_id, path) -> 证据指纹（hex16）
+_FNF_EV_FP_MAX = 512    # DEF-313 模式驱逐：超限弹最早插入项
+# fnf_new 账本（F4-b E1 活性闸取数）：session_id -> set(tool_use_id)（已记账的
+# fnf 失败块）。客户端全量重发历史 ⇒ file_not_found 每请求重计历史块、恒 >0，
+# 不能区分「本轮新失败」与「历史块重放」；tuid 幂等记账补这个区分。
+_FNF_BLOCK_SEEN = {}
+_FNF_BLOCK_SEEN_MAX = 512  # 会话数上限（沿 _TEST_STATUS_SEEN 同款驱逐）
+
+
+def _fnf_untried(session_id, path, messages):
+    """证据③未尝试方向：父目录 ls 输出 − 已试 basename − 当前 basename，cap 8。
+
+    独立于 PROXY_FNF_CANDIDATES_ENABLED 直接调 _fnf_candidates（目录缓存
+    使其廉价）——这是 F4-a 自己的证据面，不改基线提示行为。返回文件名串
+    「x.py、y.py」；父目录取不到（工作区根未证实 / 无 ls 输出）⇒ ""
+    （空节文案由组合器决定）。确定性：同账本同目录状态同输出。"""
+    out = _fnf_candidates(session_id, os.path.dirname(path), messages)
+    if not out:
+        return ""
+    excluded = {os.path.basename(p) for p in _fnf_seen_book(session_id)}
+    excluded.add(os.path.basename(path))
+    names = []
+    for line in out.splitlines():
+        name = line.strip()
+        if not name or name in excluded or name in names:
+            continue
+        names.append(name)
+        if len(names) >= 8:
+            break
+    return "、".join(names)
+
+
+def _fnf_evidence_text(session_id, path, count, messages):
+    """三类证据合成升级档文本 → (text, fingerprint)（设计 §一证据表）。
+
+    ① 已试路径清单（_FNF_SEEN 展开；空账本写「（账本空）」不省节）
+    ② 测试状态增量（_TEST_STATUS 轨迹判读，前缀「测试状态：」）
+    ③ 未尝试方向（父目录 ls − 已试 − 当前，cap 8；空节写「（暂无…）」）
+    指纹 = sha256(三节以 0x1f 分隔连接)[:16]——**已试清单取路径集合**
+    （sorted 排名连接，去 ×N 计数）：客户端全量重发历史 ⇒ _FNF_SEEN 每请求
+    重算，旧失败块每轮重 bump 使计数逐请求膨胀；设计明文「纯计数重复不再
+    注入升级档」（§〇原则 1），故清单成员变化（新路径入册）才算证据变化，
+    同路径集合的计数膨胀不算。确定性：同输入同字节。"""
+    book = _fnf_seen_book(session_id)
+    tried_summary = _fnf_tried_summary(book)
+    tried_set_fp = "|".join(sorted(book))
+    if tried_summary:
+        tried_line = f"本会话已失败路径：{tried_summary}——禁止再试以上路径"
+    else:
+        tried_line = "本会话已失败路径：（账本空）——禁止再试以上路径"
+    status_delta = _fnf_test_status_delta(session_id)
+    untried_str = _fnf_untried(session_id, path, messages)
+    if untried_str:
+        untried_line = f"父目录中尚未读取的相关文件：{untried_str}"
+    else:
+        untried_line = "（暂无——父目录无可选替代或工作区根未证实）"
+    fingerprint = hashlib.sha256(
+        "\x1f".join([tried_set_fp, status_delta, untried_str]).encode("utf-8")
+    ).hexdigest()[:16]
+    text = (
+        f"[System: 循环证据（该路径第 {count} 次失败）：{path}\n"
+        f"{tried_line}\n"
+        f"测试状态：{status_delta}\n"
+        f"{untried_line}\n"
+        f"请基于以上证据换一条未尝试的方向；若均不可行，先说明该文件应从何而来。]"
+    )
+    return text, fingerprint
+
+
 def _translate_tool_result_errors_ex(messages, session_id="", profile=""):
     """F1/F2 增强版转译：fnf 会话账本 + 分级升级提示 + 最近邻候选。
 
     旗标 PROXY_FNF_GUIDE_ENABLED / PROXY_FNF_CANDIDATES_ENABLED 缺省关
-    ⇒ 行为与旧入口完全一致。账本/记账（_FNF_TUID_PATH）与旗标无关。"""
+    ⇒ 行为与旧入口完全一致。账本/记账（_FNF_TUID_PATH）与旗标无关。
+    F4-a（PROXY_FNF_EVIDENCE_ENABLED，缺省关）：升级档（count≥3）换三类
+    证据文本，同指纹重复 ⇒ 升级档沉默（fnf_ev_silent）；旗标关 ⇒ 升级档
+    与旧行为逐字节一致（fnf_guided），error_count 无新键。"""
     guide = bool(getattr(_ps, "PROXY_FNF_GUIDE_ENABLED", False))
     cand_flag = bool(getattr(_ps, "PROXY_FNF_CANDIDATES_ENABLED", False))
+    # fnf_new 记账门（E1 活性闸取数）：F4 任一旗标开才记账增键；双关 ⇒
+    # error_count 与旧行为逐键一致（批期安全红线）。
+    _fnfb_any = (bool(getattr(_ps, "PROXY_FNF_EVIDENCE_ENABLED", False))
+                 or bool(getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False)))
     sid = session_id or ""
     pkey = (sid, profile or "")
     suppress = _FNF_SUPPRESS.pop(pkey, False) if sid else False
@@ -577,6 +707,17 @@ def _translate_tool_result_errors_ex(messages, session_id="", profile=""):
                 error_count["file_not_found"] += 1
                 tid = block.get("tool_use_id", "")
                 tname, tinput = tu_by_id.get(tid, ("", None))
+                # fnf_new（本轮新失败）：tuid 首现才计——置于路径提取之前，
+                # Bash 错误行提取失败也保活性闸不漏。无 tuid 视作新失败
+                # （协议上罕见；E1 判据侧偏保守）。
+                if _fnfb_any and sid:
+                    seen_blocks = _FNF_BLOCK_SEEN.setdefault(sid, set())
+                    while len(_FNF_BLOCK_SEEN) > _FNF_BLOCK_SEEN_MAX:
+                        _FNF_BLOCK_SEEN.pop(next(iter(_FNF_BLOCK_SEEN)), None)
+                    if (not tid) or (tid not in seen_blocks):
+                        if tid:
+                            seen_blocks.add(tid)
+                        error_count["fnf_new"] = error_count.get("fnf_new", 0) + 1
                 paths = _fnf_extract_paths(tname, tinput, bc)
                 if not (guide and sid and paths):
                     block["content"] = _old_fnf_hint()
@@ -596,6 +737,26 @@ def _translate_tool_result_errors_ex(messages, session_id="", profile=""):
                         error_count["fnf_cand_misses"] += 1
                 if suppress or n < 3:
                     block["content"] = _fnf_hint(path, 1, cand)
+                elif bool(getattr(_ps, "PROXY_FNF_EVIDENCE_ENABLED", False)):
+                    # F4-a 证据流注入（fnf-f4-design §一，评审 v0.1.1）：升级档
+                    # 由「计数+禁令」换为三类证据文本；证据指纹未变（同证据
+                    # 重复注入）⇒ 升级档沉默：回退基线档文案（§七沉默域澄清：
+                    # 沉默仅限升级档重复；基线档与 E 阶梯按计数触发不受影响）。
+                    # 旗标读取沿 getattr 模式（proxy_state 未注册时安全回退关）。
+                    ev_text, ev_fp = _fnf_evidence_text(sid, path, n, messages)
+                    if ev_fp != _FNF_EV_FP.get((sid, path)):
+                        # 新证据 → 缓存指纹（DEF-313 模式驱逐）并注入升级档
+                        _FNF_EV_FP[(sid, path)] = ev_fp
+                        while len(_FNF_EV_FP) > _FNF_EV_FP_MAX:
+                            try:
+                                _FNF_EV_FP.pop(next(iter(_FNF_EV_FP)))
+                            except (StopIteration, KeyError):
+                                break
+                        block["content"] = ev_text
+                        error_count["fnf_evidence"] = error_count.get("fnf_evidence", 0) + 1
+                    else:
+                        block["content"] = _fnf_hint(path, 1, "")
+                        error_count["fnf_ev_silent"] = error_count.get("fnf_ev_silent", 0) + 1
                 else:
                     block["content"] = _fnf_hint(path, n, cand)
                     error_count["fnf_guided"] += 1

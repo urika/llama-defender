@@ -34,6 +34,7 @@ from pipeline import (
     TextLoopDetector,
     SessionLoopState,
     LoopIntervention,
+    FnfEscalationStage,
     RereadDetector,
     DateNormalizer,
     ContextTruncator,
@@ -561,6 +562,137 @@ class TestLoopIntervention(unittest.TestCase):
         self.assertIsNotNone(metrics)
         self.assertIn("max_run", metrics)
         self.assertIn("level", metrics)
+
+
+# ===========================================================================
+# FnfEscalationStage — stage 11.4（F4-b 饱和升级动作；fnf-f4-design §二）
+# ===========================================================================
+
+class TestFnfEscalationStage(unittest.TestCase):
+    def setUp(self):
+        import loop_detection as ld
+        import tool_filter as tf
+        self._ld = ld
+        self._tf = tf
+        ld._LOOP_ESCALATED.clear()
+        ld._LOOP_STICKY.clear()
+        tf._FNF_SEEN.clear()
+        tf._TEST_STATUS.clear()
+        _ps._INJECT_BUDGET_STATE.clear()
+
+    def tearDown(self):
+        self._ld._LOOP_ESCALATED.clear()
+        self._ld._LOOP_STICKY.clear()
+        self._tf._FNF_SEEN.clear()
+        self._tf._TEST_STATUS.clear()
+        _ps._INJECT_BUDGET_STATE.clear()
+
+    def _ctx(self, session_id="s1", error_count=None, tools=None, loop_level=0):
+        ctx = PipelineContext(
+            messages=[{"role": "user", "content": "hi"}],
+            body={"tools": tools if tools is not None else [{"name": "Read"}, {"name": "Bash"}]},
+            session_id=session_id,
+            error_count=error_count,
+        )
+        ctx.loop_level = loop_level
+        return ctx
+
+    def test_flag_off_zero_change(self):
+        """旗标缺省关 ⇒ 零改动（消息/工具/标记都不变）。"""
+        self._tf._FNF_SEEN[("s1", "")] = {"/a/b.py": 9}
+        self._ld._LOOP_ESCALATED[("s1", "Read")] = 99
+        ctx = self._ctx(session_id="s1", error_count={"file_not_found": 3})
+        n_msgs = len(ctx.messages)
+        ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(len(ctx.messages), n_msgs)
+        self.assertEqual([t["name"] for t in ctx.body["tools"]], ["Read", "Bash"])
+        self.assertFalse(hasattr(ctx, "fnf_escalation"))
+        self.assertIsNone(FnfEscalationStage().output_metrics(ctx))
+
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    @patch.object(_ps, "PROXY_FNF_E1_PATH_THRESHOLD", 5)
+    def test_e1_injects_verification_first(self):
+        """E1：路径账本≥5 且本轮确有新 fnf 失败（fnf_new）⇒ 注入强制验证前置。"""
+        self._tf._FNF_SEEN[("s1", "")] = {"/a/b.py": 5}
+        ctx = self._ctx(session_id="s1", error_count={"fnf_new": 1})
+        n_msgs = len(ctx.messages)
+        ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(len(ctx.messages), n_msgs + 1)
+        self.assertEqual(ctx.fnf_escalation, "e1")
+        text = ctx.messages[-1]["content"][0]["text"]
+        self.assertIn("禁止任何文件修改", text)
+        self.assertIn("/a/b.py", text)
+        m = FnfEscalationStage().output_metrics(ctx)
+        self.assertTrue(m["e1"])
+        self.assertFalse(m["e3"])
+        self.assertEqual(m["max_path_count"], 5)
+
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    @patch.object(_ps, "PROXY_FNF_E1_PATH_THRESHOLD", 5)
+    def test_e1_liveness_gate_no_fresh_fnf(self):
+        """E1 活性闸：仅历史块重放（file_not_found>0 而 fnf_new 缺席）⇒ 不注入。
+
+        客户端全量重发历史 ⇒ file_not_found 每请求重计历史块、恒 >0；
+        活性闸必须只认 fnf_new（tuid 幂等的本轮首现失败块），否则已离开
+        循环的会话会被账本计数漂移误触发。"""
+        self._tf._FNF_SEEN[("s1", "")] = {"/a/b.py": 5}
+        ctx = self._ctx(session_id="s1", error_count={"file_not_found": 3})
+        n_msgs = len(ctx.messages)
+        ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(len(ctx.messages), n_msgs)
+        self.assertFalse(hasattr(ctx, "fnf_escalation"))
+
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    @patch.object(_ps, "PROXY_FNF_E1_PATH_THRESHOLD", 5)
+    def test_e1_liveness_gate_zero_count(self):
+        """E1 活性闸：fnf_new=0（即便 file_not_found>0）⇒ 不注入。"""
+        self._tf._FNF_SEEN[("s1", "")] = {"/a/b.py": 5}
+        ctx = self._ctx(session_id="s1", error_count={"fnf_new": 0, "file_not_found": 2})
+        n_msgs = len(ctx.messages)
+        ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(len(ctx.messages), n_msgs)
+
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    @patch.object(_ps, "PROXY_FNF_E3_SESSION_THRESHOLD", 16)
+    def test_e3_hard_breaker_strips_tools_and_reports(self):
+        """E3：会话干预账本达 16 ⇒ 全摘工具＋尾部账本报告（E3 优先于 E1）。"""
+        self._ld._LOOP_ESCALATED[("sE3", "Read")] = 10
+        self._ld._LOOP_ESCALATED[("sE3", "Bash")] = 6
+        self._tf._FNF_SEEN[("sE3", "")] = {"/a/b.py": 5}
+        ctx = self._ctx(session_id="sE3", error_count={"file_not_found": 1})
+        n_msgs = len(ctx.messages)
+        ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(ctx.body["tools"], [])
+        self.assertEqual(len(ctx.messages), n_msgs + 1)
+        self.assertEqual(ctx.fnf_escalation, "e3")
+        text = ctx.messages[-1]["content"][0]["text"]
+        self.assertIn("循环账本报告", text)
+        self.assertIn("已试路径", text)
+        m = FnfEscalationStage().output_metrics(ctx)
+        self.assertTrue(m["e3"])
+        self.assertEqual(m["session_total"], 16)
+
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    @patch.object(_ps, "PROXY_FNF_E3_SESSION_THRESHOLD", 16)
+    def test_e3_skips_restrip_when_already_l3(self):
+        """E3：本轮 L3 已全摘（loop_level≥3）⇒ 不重复摘，仅追加报告。"""
+        self._ld._LOOP_ESCALATED[("sE3", "Read")] = 16
+        tools = [{"name": "Read"}]
+        ctx = self._ctx(session_id="sE3", tools=tools, loop_level=3)
+        ctx.body["tools"] = []
+        n_msgs = len(ctx.messages)
+        ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(ctx.body["tools"], [])
+        self.assertEqual(len(ctx.messages), n_msgs + 1)
+        self.assertEqual(ctx.fnf_escalation, "e3")
+
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    def test_no_session_id_noop(self):
+        """无 session_id ⇒ 原样返回。"""
+        ctx = self._ctx(session_id="")
+        n_msgs = len(ctx.messages)
+        ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(len(ctx.messages), n_msgs)
 
 
 # ===========================================================================

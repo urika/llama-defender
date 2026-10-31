@@ -520,6 +520,55 @@ def _f3p_note_text(n, sticky=False):
     return txt + " "
 
 
+# --- F4-b：饱和升级动作（2026-10-31 fnf-f4-design §二；旗标缺省关=零行为变化）---
+# 饱和判据沿 F3' 账本 `_LOOP_ESCALATED`（(session_id, tool_name) -> 次数）：
+#   E1 同路径 ≥5 强制验证前置 / E2 会话干预 ≥10 思考档位提升（在 pipeline.py
+#   FormatConverter 参数面生效）/ E3 会话干预 ≥16 硬断路＋结构化循环账本报告。
+# 注入文本构造器在 loop_detection（与现有消息注入同址），触发判定在 pipeline
+# stage 11.4（FnfEscalationStage）。
+
+
+def _fnfb_enabled():
+    """F4-b 总开关（缺省关 ⇒ 行为与改造前完全一致）。"""
+    return bool(getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False))
+
+
+def _fnfb_session_total(session_id):
+    """会话循环干预总次数（跨工具求和；E2/E3 饱和判据读数）。"""
+    return sum(n for (sid, _t), n in _LOOP_ESCALATED.items() if sid == session_id)
+
+
+def _fnfb_e1_message(path, count):
+    """E1 强制验证前置（同路径饱和）：确定性中文文本，role/content 结构与现有注入一致。"""
+    return {
+        "role": "user",
+        "content": [{"type": "text", "text":
+            f"[System: 循环饱和升级（E1 强制验证前置）：路径 {path} 本会话已失败 {count} 次。"
+            f"下一步禁止任何文件修改；先运行测试并在回复首行报告失败摘要"
+            f"（failed/passed 计数），依据结果再决定下一步。]"
+        }],
+    }
+
+
+def _fnfb_e3_message(session_id, total, max_path, max_count):
+    """E3 硬断路＋结构化循环账本报告（供人工/上层调度审阅）。确定性中文文本。
+
+    tool_filter 只依赖 proxy_state（无环），函数内 deferred import。"""
+    import tool_filter
+    tried = tool_filter._fnf_tried_summary(
+        tool_filter._fnf_seen_book(session_id)) or "（无记录）"
+    return {
+        "role": "user",
+        "content": [{"type": "text", "text":
+            f"[CRITICAL: 循环饱和硬断路（E3）：本会话循环干预已达 {total} 次——"
+            f"本轮所有工具已禁用，只能纯文本回复。循环账本报告（供人工/上层调度审阅）："
+            f"已试路径：{tried}；测试状态：{tool_filter._fnf_test_status_delta(session_id)}；"
+            f"失败最多路径：{max_path}(×{max_count})。"
+            f"请只用文本总结：问题是什么、已尝试什么、建议下一步。]"
+        }],
+    }
+
+
 # --- _apply_loop_intervention ---
 def _apply_loop_intervention(
     raw_messages, raw_tools, max_run, consecutive,
@@ -613,7 +662,11 @@ def _apply_loop_intervention(
     tool_name = high_count_tools[0] if high_count_tools else (pattern_tool_name or "unknown")
 
     # ---- F3'：会话级升级记忆（2026-10-26 方案 v0.1 §2；旗标缺省关=零行为变化）----
-    _f3p_on = bool(session_id) and _f3p_enabled()
+    # F4-b 账本门重排（fnf-f4-design §二）：消息行为面（_f3p_note_on）与账本
+    # 计数面（_f3p_on）拆两层——F4-b 单开时也 bump `_LOOP_ESCALATED`（E2/E3
+    # 饱和判据的数据源），但消息与 sticky 零变化；两旗标全关 ⇒ 逐行为零变化。
+    _f3p_note_on = bool(session_id) and _f3p_enabled()
+    _f3p_on = bool(session_id) and (_f3p_note_on or _fnfb_enabled())
     _f3p_n = 0
     _f3p_sticky = False
     _f3p_shape = "generic"
@@ -621,6 +674,7 @@ def _apply_loop_intervention(
     if _f3p_on:
         _f3p_now = _f3p_now_turn(session_id)
         _f3p_shape = _f3p_error_shape(consecutive, tool_name)
+        # sticky 读取保持现状：F4-b 单开时 sticky 账本恒空 ⇒ 恒 False，自然无害
         _f3p_sticky = _f3p_sticky_active(session_id, tool_name, _f3p_shape, _f3p_now)
 
     if max_run >= level3_threshold:
@@ -628,7 +682,8 @@ def _apply_loop_intervention(
         _note = ""
         if _f3p_on:
             _f3p_n = _f3p_bump(session_id, tool_name)
-            _note = _f3p_note_text(_f3p_n)
+            if _f3p_note_on:
+                _note = _f3p_note_text(_f3p_n)
         new_messages = list(raw_messages) + [{
             "role": "user",
             "content": [{"type": "text", "text":
@@ -649,9 +704,10 @@ def _apply_loop_intervention(
         _note = ""
         if _f3p_on:
             _f3p_n = _f3p_bump(session_id, tool_name)
-            # L2 sticky：记 (会话, 工具, 错误形态) + until_turn
-            _f3p_sticky_set(session_id, tool_name, _f3p_shape, _f3p_now)
-            _note = _f3p_note_text(_f3p_n, sticky=True)
+            if _f3p_note_on:
+                # L2 sticky：记 (会话, 工具, 错误形态) + until_turn
+                _f3p_sticky_set(session_id, tool_name, _f3p_shape, _f3p_now)
+                _note = _f3p_note_text(_f3p_n, sticky=True)
         new_messages = list(raw_messages) + [{
             "role": "user",
             "content": [{"type": "text", "text":
@@ -708,7 +764,8 @@ def _apply_loop_intervention(
     if _f3p_on:
         _f3p_n = _f3p_bump(session_id, tool_name)
         if _f3p_sticky:
-            _note = _f3p_note_text(_f3p_n, sticky=True)
+            if _f3p_note_on:
+                _note = _f3p_note_text(_f3p_n, sticky=True)
             remove_set = {tool_name}
             new_tools = [t for t in (raw_tools or [])
                          if not (isinstance(t, dict) and t.get("name", "") in remove_set)]
@@ -725,7 +782,8 @@ def _apply_loop_intervention(
                 }]
             }]
             return new_messages, new_tools, 2, tool_name
-        _note = _f3p_note_text(_f3p_n)
+        if _f3p_note_on:
+            _note = _f3p_note_text(_f3p_n)
 
     new_messages = list(raw_messages) + [{
         "role": "user",
@@ -754,6 +812,10 @@ __all__ = [
     "_f3p_sticky_active",
     "_f3p_sticky_set",
     "_f3p_note_text",
+    "_fnfb_enabled",
+    "_fnfb_session_total",
+    "_fnfb_e1_message",
+    "_fnfb_e3_message",
     "_count_ctx_recall_calls",
     "_count_rereads_without_edit",
     "_effective_session_tier",

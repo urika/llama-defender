@@ -103,7 +103,7 @@
 | `PROXY_DIAG_TIMINGS_SOURCE` | `auto` | prefill 数来源：`auto`（响应体 timings 探测，无则字段缺省）/ `off` |
 | `PROXY_CACHE_LCP_SNAPDOWN` | `1` | LCP snap-down（GDN 线性态检查点续算，Gate A 验证 29.7×）；生产画像见 `tools/lcp_trace_analyzer.py` 归档 |
 
-### 11.7 循环干预与 fnf 缓解参数（fnf 一期 F1/F2/F3'，2026-10-26，全部 reloadable，缺省关＝零行为变化）
+### 11.7 循环干预与 fnf 缓解参数（fnf 一期 F1/F2/F3'＋F4 证据流/饱和升级，2026-10-26 / 10-31 扩展，全部 reloadable，缺省关＝零行为变化）
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
@@ -113,10 +113,15 @@
 | `PROXY_LOOP_STICKY_TURNS` | `3` | F3' sticky 窗宽（轮）——L2 摘除后同错误形态在此轮数内重现即维持摘除 |
 | `PROXY_LOOP_BASH_PATH_KEYS_ENABLED` | `false` | **F3**（2026-10-26 v0.1 起降级为兜底面）：Bash 计数键修复——从 tool_result 错误行派生 `Bash:fnf:<path>` 键；注意 1025-5 实测阶梯本已重度触发（变体逃逸前提失效） |
 | `PROXY_FNF_TEST_STATUS_ENABLED` | `false` | **F4-a 采集件**（IFC-9，2026-10-30）：Bash tool_result 中 pytest 摘要行（`N failed/M passed`，`counts in <秒>s` 行锚）解析入会话级 `_TEST_STATUS` 账本（最近 32 次，tool_use_id 去重——客户端全量重发历史），日志行 `test_status=failed=N,passed=M,hist=K` 暴露；**纯采集零消息改写**；errors 并入 failed（防「2 errors, 5 passed」冒充全绿）；消费方=swe-eval quality_metrics A4 首绿轮次/A5 测试状态改善率（`[sess=]` 行按 session_id[:8] 切）＋F4-a 证据流注入取数口 |
+| `PROXY_FNF_EVIDENCE_ENABLED` | `false` | **F4-a 证据流注入**（fnf-f4-design-20261030 v0.1.1 §一）：fnf 升级档（count≥3）文本由「计数+禁令」替换为三类证据组合——①已试路径清单（`_FNF_SEEN` 展开「p(×N)」）②测试状态增量（`_TEST_STATUS` 轨迹判读，含「修改后无改善」）③未尝试方向（F2 候选−已试集合）；注入按 (path, 证据指纹) 缓存（sha256，cap 512；指纹已试节取**路径集合**去 ×N 计数——账本每请求重算、历史块重 bump 使计数逐请求膨胀，设计「纯计数重复不再注入升级档」），证据未变 ⇒ 升级档沉默（回退基线档）；基线档与 E 阶梯不沉默（评审 v0.1.1 沉默域） |
+| `PROXY_FNF_ESCALATION_ENABLED` | `false` | **F4-b 饱和升级动作**（设计 §二）：E1 强制验证前置（同路径≥E1 阈值且本轮确有**新** fnf 失败——活性闸取 `fnf_new`（tuid 幂等，本轮首现失败块），不用 file_not_found（客户端全量重发历史使其恒 >0））/E2 思考档位提升（会话干预≥E2 阈值，`reasoning_effort` 沿档上移一档，**diff 落日志＝前置门观测面**，激活前须离线重放断言）/E3 硬断路（会话干预≥E3 阈值，沿 L3 全摘＋结构化循环账本报告供人审）；饱和账本＝`_LOOP_ESCALATED`（与 F3'/G-3 响应检阳性共享） |
+| `PROXY_FNF_E1_PATH_THRESHOLD` | `5` | F4-b E1 触发：同路径 fnf 失败次数（`_FNF_SEEN`，清零口可逃逸） |
+| `PROXY_FNF_E2_SESSION_THRESHOLD` | `10` | F4-b E2 触发：同会话循环干预总次数（`_LOOP_ESCALATED` 跨工具求和） |
+| `PROXY_FNF_E3_SESSION_THRESHOLD` | `16` | F4-b E3 触发：同会话循环干预总次数——硬断路＋报告 |
 
 > 旗标名与 swe-eval `configs/capability-flags.yaml` 的 `fnf_guide_kit` 册条逐字一致
 > （`PROXY_FNF_GUIDE_ENABLED` / `PROXY_FNF_CANDIDATES_ENABLED` / `PROXY_LOOP_ESCALATION_MEMORY_ENABLED`）；
-> F4-a 采集件单列 `fnf_test_status_kit`（同清单）。
+> F4-a 采集件单列 `fnf_test_status_kit`（同清单）；F4-a 注入＋F4-b 升级动作合册 `fnf_f4_kit`（v6/2026-10-31，L0 待激活）。
 
 ### 11.8 admin 注入原语参数（ADR-013 T1，reloadable）
 

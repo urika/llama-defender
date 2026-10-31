@@ -143,6 +143,7 @@ from pipeline import (
     TextLoopDetector,
     SessionLoopState,
     LoopIntervention,
+    FnfEscalationStage,
     RereadDetector,
     TestStateStage,
     AutoRecallStage,
@@ -1527,6 +1528,7 @@ class Handler(BaseHTTPRequestHandler):
             TextLoopDetector(),           # 9
             SessionLoopState(),           # 10
             LoopIntervention(),           # 11
+            FnfEscalationStage(),        # 11.4 — F4-b 饱和升级动作(默认关;读 PROXY_FNF_ESCALATION_ENABLED)
             RereadDetector(),             # 12
             TestStateStage(),             # 12.45 — K1 状态摘要 pin 常驻(默认关;读 PROXY_TEST_STATE_ENABLED)
             AutoRecallStage(),            # 12.5 — ctx_recall 自闭环(默认关;台账 dup 检测→manifest 确认→召回尾部注入)

@@ -1659,6 +1659,32 @@ def _effective_effort(ctx, quirks):
     d = quirks.get("reasoning_effort_default")
     return str(d) if d else None
 
+
+def _fnfb_e2_effort(session_id, mapped, levels):
+    """F4-b E2（饱和思考档位提升，fnf-f4-design §二；缺省关）。
+
+    会话循环干预账本（loop_detection._LOOP_ESCALATED，F4-b 单开时 stage 11 也
+    bump）达到 PROXY_FNF_E2_SESSION_THRESHOLD ⇒ 本请求提升 thinking effort 档：
+      - mapped 在后端可用档中 ⇒ 沿 _EFFORT_ORDER 上移一档（已在最高 ⇒ None）
+      - mapped 为 None 或不在可用档中 ⇒ 取可用档最高（饱和＝当前推理深度不够，
+        直接给该后端最高档）
+    旗标关/无会话/levels 空 ⇒ None（不改写）。纯函数、确定性。"""
+    if not getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False):
+        return None
+    if not session_id or not levels:
+        return None
+    ld = _import_loop_detection()
+    if ld._fnfb_session_total(session_id) < int(
+            getattr(_ps, "PROXY_FNF_E2_SESSION_THRESHOLD", 10)):
+        return None
+    avail = [l for l in _EFFORT_ORDER if l in levels]
+    if not avail:
+        return None
+    if mapped in avail:
+        idx = avail.index(mapped)
+        return avail[idx + 1] if idx + 1 < len(avail) else None
+    return avail[-1]
+
 class RouteNotification(PipelineStage):
     """Stage 2.6: Inject route-switch notification when target changes.
 
@@ -2416,6 +2442,95 @@ class LoopIntervention(PipelineStage):
             "tool": ctx.loop_tool_name,
             "text_loop_run": ctx.text_loop_run,
             "is_text_loop": ctx.is_text_loop,
+        }
+
+
+# ============================================================================
+# Stage 11.4: FnfEscalation — F4-b 饱和升级动作（默认关）
+# ============================================================================
+
+class FnfEscalationStage(PipelineStage):
+    """Stage 11.4: F4-b 饱和升级动作（fnf-f4-design §二；默认关）。
+
+    饱和判据沿 F3' 账本 loop_detection._LOOP_ESCALATED（(session_id,
+    tool_name) -> 次数）与 tool_filter._FNF_SEEN（同路径账本）：
+      - E3（会话干预 ≥ PROXY_FNF_E3_SESSION_THRESHOLD，优先）：硬断路——沿 L3
+        全摘工具（本轮 L3 已全摘则不重复摘）＋追加结构化循环账本报告。
+      - E1（同路径 ≥ PROXY_FNF_E1_PATH_THRESHOLD 且本轮确有 fnf 命中）：强制
+        验证前置注入。活性闸：路径账本 ≥5 但本轮无新 fnf 错误 ⇒ 会话已离开
+        该循环，不注入。
+      - E2（会话干预 ≥ PROXY_FNF_E2_SESSION_THRESHOLD）不在此注入——在
+        FormatConverter 请求参数面生效（_fnfb_e2_effort，diff 落日志）。
+    """
+    # kv: append
+
+    name = "fnf_escalation"
+
+    def process(self, ctx: PipelineContext) -> PipelineContext:
+        if not getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False):
+            return ctx
+        session_id = ctx.session_id
+        if not session_id:
+            return ctx
+        loop_detection = _import_loop_detection()
+        tool_filter = _import_tool_filter()
+        total = loop_detection._fnfb_session_total(session_id)
+        max_count, max_path = tool_filter._fnf_max_seen_path(session_id)
+
+        # E3 优先：会话干预饱和 ⇒ 硬断路（沿 L3 全摘）＋账本报告
+        e3_threshold = int(getattr(_ps, "PROXY_FNF_E3_SESSION_THRESHOLD", 16))
+        if total >= e3_threshold:
+            if not _inject_budget_allow(session_id, "fnf_e3"):
+                return ctx
+            if getattr(ctx, "loop_level", 0) < 3 and isinstance(ctx.body, dict):
+                ctx.body["tools"] = []
+            ctx.messages.append(loop_detection._fnfb_e3_message(
+                session_id, total, max_path, max_count))
+            ctx.fnf_escalation = "e3"
+            if _ps.PROXY_DIAG_ENABLED:
+                try:
+                    import diagnostics
+                    diagnostics.record_injection("fnf_e3")
+                except Exception as _e:
+                    _warn_diag("inject_fnf_e3", _e)
+            log(f"  -> [F4-b E3] hard breaker: session_total={total} "
+                f"(>= {e3_threshold}), tools stripped, report appended")
+            return ctx
+
+        # E1 次之：同路径饱和＋本轮确有「新」fnf 失败（活性闸）⇒ 强制验证前置。
+        # 活性闸取 fnf_new（tuid 幂等，本轮首现失败块）而非 file_not_found——
+        # 客户端全量重发历史 ⇒ 后者计历史块、每请求恒 >0，会让已离开循环的
+        # 会话被账本计数漂移误触发。
+        e1_threshold = int(getattr(_ps, "PROXY_FNF_E1_PATH_THRESHOLD", 5))
+        fnf_now = int((getattr(ctx, "error_count", None) or {})
+                      .get("fnf_new", 0) or 0)
+        if max_count >= e1_threshold and fnf_now > 0:
+            if not _inject_budget_allow(session_id, "fnf_e1"):
+                return ctx
+            ctx.messages.append(loop_detection._fnfb_e1_message(max_path, max_count))
+            ctx.fnf_escalation = "e1"
+            if _ps.PROXY_DIAG_ENABLED:
+                try:
+                    import diagnostics
+                    diagnostics.record_injection("fnf_e1")
+                except Exception as _e:
+                    _warn_diag("inject_fnf_e1", _e)
+            log(f"  -> [F4-b E1] verification-first: path={max_path} "
+                f"x{max_count} (>= {e1_threshold})")
+        return ctx
+
+    def output_metrics(self, ctx: PipelineContext) -> Optional[dict]:
+        if not getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False):
+            return None
+        session_id = getattr(ctx, "session_id", "") or ""
+        loop_detection = _import_loop_detection()
+        tool_filter = _import_tool_filter()
+        esc = getattr(ctx, "fnf_escalation", None)
+        return {
+            "e1": esc == "e1",
+            "e3": esc == "e3",
+            "session_total": loop_detection._fnfb_session_total(session_id),
+            "max_path_count": tool_filter._fnf_max_seen_path(session_id)[0],
         }
 
 
@@ -3970,6 +4085,14 @@ class FormatConverter(PipelineStage):
         if levels:
             effort = _effective_effort(ctx, quirks)
             mapped = _map_effort_to_levels(effort, levels) if effort else None
+            # F4-b E2（饱和思考档位提升，fnf-f4-design §二；缺省关）。
+            # 前置门要求的「请求参数 diff 落日志」即下面的 log 行——离线重放验收以此断言。
+            if getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False):
+                _e2 = _fnfb_e2_effort(getattr(ctx, "session_id", ""), mapped, levels)
+                if _e2 and _e2 != mapped:
+                    log(f"  -> [fnf-escalation E2] reasoning_effort {mapped or '(backend default)'} -> {_e2} "
+                        f"(session saturation >= {getattr(_ps, 'PROXY_FNF_E2_SESSION_THRESHOLD', 10)})")
+                    mapped = _e2
             if mapped:
                 openai_body["reasoning_effort"] = mapped
 
