@@ -25,10 +25,14 @@ CASES = json.load(open(ccr.CASES_PATH, encoding="utf-8"))
 BY_ID = {c["id"]: c for c in CASES}
 TODAY = "2026-10-13"
 # 快速档 = prod 11 例（无大报文）＋ 旋钮咬合对 5 例（L-38 T-zero C1）
-QUICK_PROD_IDS = ["TC01", "TC02", "TC03", "TC04", "TC05", "TC07", "TC14",
+QUICK_PROD_IDS = ["TC04", "TC05", "TC07", "TC14",
                   "TC15", "TC32", "TC34", "TC36"]
+# TC01-03（ctx_recall 幽灵工具注入）自 2026-11-04 起走 inject suite：
+# 522cfed 给注入门加了代答能力判据 PROXY_PD_MICRO_TURN_ENABLED，须开 micro-turn；
+# 而 prod 保持 micro-off（TC07 断言「micro 关时 ctx_recall 调用透传」）。
+QUICK_INJECT_IDS = ["TC01", "TC02", "TC03"]
 QUICK_BITE_IDS = ["TC30", "TC37", "TC38", "TC39", "TC40", "TC41"]
-QUICK_IDS = QUICK_PROD_IDS + QUICK_BITE_IDS
+QUICK_IDS = QUICK_INJECT_IDS + QUICK_PROD_IDS + QUICK_BITE_IDS
 # (ON 套件, OFF 套件, 旋钮键, (ON 值, OFF 值))——每对只许差这一个键
 BITE_PAIRS = [
     ("autorecall", "autorecalloff", "PROXY_AUTO_RECALL_ENABLED",
@@ -62,7 +66,7 @@ class TestSelectCases(unittest.TestCase):
         sel, _ = ccr.select_cases(CASES, quick=True)
         self.assertEqual(sorted(c["id"] for c in sel), sorted(QUICK_IDS))
         self.assertEqual({c["suite"] for c in sel},
-                         {"prod"} | {p[0] for p in BITE_PAIRS}
+                         {"prod", "inject"} | {p[0] for p in BITE_PAIRS}
                          | {p[1] for p in BITE_PAIRS})
         # 大报文例（TC13 500KB 413 / TC28a huge）不得进快速档
         self.assertNotIn("TC13", [c["id"] for c in sel])
@@ -81,6 +85,9 @@ class TestSelectCases(unittest.TestCase):
         sel2, _ = ccr.select_cases(CASES, quick=True, want_suite=["prod"])
         self.assertEqual(sorted(c["id"] for c in sel2),
                          sorted(QUICK_PROD_IDS))
+        sel3, _ = ccr.select_cases(CASES, quick=True, want_suite=["inject"])
+        self.assertEqual(sorted(c["id"] for c in sel3),
+                         sorted(QUICK_INJECT_IDS))
 
 
 class TestGateExitCodes(unittest.TestCase):

@@ -76,6 +76,12 @@ BASE_ENV = {
 }
 
 SUITES = {
+    # TC01-03 断言 ctx_recall 幽灵工具注入；2026-10-29 `522cfed`（fix(ctx_recall):
+    # 不能应答就不广告）起，注入门额外要求代答能力 PROXY_PD_MICRO_TURN_ENABLED。
+    # 因此注入类用例单独走 inject suite 开启 micro-turn；prod 保持 micro-off
+    # （TC07 等断言「micro 关时 ctx_recall 调用透传」，两者语义相反，不可混用）。
+    "inject": {"PROXY_CTX_ENGINE_ENABLED": "true",
+               "PROXY_PD_MICRO_TURN_ENABLED": "true"},
     "prod": {"PROXY_CTX_ENGINE_ENABLED": "true",
              "PROXY_PD_MICRO_TURN_ENABLED": "false"},
     "micro": {"PROXY_CTX_ENGINE_ENABLED": "true",

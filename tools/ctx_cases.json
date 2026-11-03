@@ -2,7 +2,7 @@
  {
   "id": "TC01",
   "quick": true,
-  "suite": "prod",
+  "suite": "inject",
   "session": "t01",
   "name": "工具过滤+ctx_recall注入（异常A判定）",
   "body": {
@@ -33,7 +33,7 @@
  {
   "id": "TC02",
   "quick": true,
-  "suite": "prod",
+  "suite": "inject",
   "session": "t02",
   "name": "below_max 注入（D1裁决：≤MAX 也注入）",
   "body": {
@@ -63,7 +63,7 @@
  {
   "id": "TC03",
   "quick": true,
-  "suite": "prod",
+  "suite": "inject",
   "session": "t03",
   "name": "幂等注入：已含 ctx_recall 不重复",
   "body": {
