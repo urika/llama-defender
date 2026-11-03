@@ -337,6 +337,7 @@ git commit --no-verify               # 绕过所有钩子
   `PROXY_MAX_CONCURRENT=2` 实测两路各 ~57-60 tok/s、聚合 113.7 tok/s（带宽共享，总吞吐不降）、内存无异常；
   Kapitsa 侧需同步 `KAPITSA_SLOTS=2`（slots 只加会话 ring，不按 slots×ctx 预留）。**不建议 >3**（48GB 还要装 IDE/agent + embedgemma2）；
   **swe 批跑期调回 1**（单流最快）。`PROXY_MAX_CONCURRENT` 支持 SIGHUP 热生效（reload 日志 `Semaphore rebuilt: 1 -> 2`）。
+  > **2026-11-04 回退**：28G 硬顶（limit 30.06GB）下 current 长期贴顶 29.25GB + denied 准入 churn ~2k/分钟 → 生产已调回 `PROXY_MAX_CONCURRENT=1`（`splash-qwen36-35b-optiq.conf`，`Semaphore rebuilt: 2 -> 1`）；重负载期保持 1，空闲期再评估。
 
 ### 8.2 vllm-mlx 启动
 
