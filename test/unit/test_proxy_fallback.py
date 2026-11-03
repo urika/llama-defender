@@ -21,6 +21,7 @@ if _REPO_ROOT not in sys.path:
 
 import anthropic_proxy as proxy
 import proxy_state
+import truncation
 
 
 class TestExtractContentToolCalls(unittest.TestCase):
@@ -1831,14 +1832,19 @@ class TestDef001PreTruncation(unittest.TestCase):
         and return a truncated result + stats dict. Note: truncation may
         insert a placeholder message, so result length may slightly exceed
         kept_messages alone."""
-        # Build 50 messages each with large content (>1000 chars)
-        large_msg = "x" * 2000
-        msgs = [
-            {"role": "user" if i % 2 == 0 else "assistant",
-             "content": f"msg {i}: {large_msg}"}
-            for i in range(50)
-        ]
-        result, stats = proxy._apply_rounds_truncation(msgs, keep_rounds=2, session_id="sess_test")
+        # DEF-331: rounds 截断会走 LLM 压缩助手(未 mock 时真连生产后端
+        # :8081 → 后端刷 model_not_found)。这里显式 mock 成"LLM 不可用"
+        # (与生产里压缩失败的退回路径同语义)。
+        with patch.object(truncation, "_compress_middle_with_llm", return_value=None), \
+             patch.object(truncation, "_merge_summaries_with_llm", return_value=None):
+            # Build 50 messages each with large content (>1000 chars)
+            large_msg = "x" * 2000
+            msgs = [
+                {"role": "user" if i % 2 == 0 else "assistant",
+                 "content": f"msg {i}: {large_msg}"}
+                for i in range(50)
+            ]
+            result, stats = proxy._apply_rounds_truncation(msgs, keep_rounds=2, session_id="sess_test")
         # Truncation should have triggered (50 messages > 2 rounds * ~3 msgs/round)
         self.assertTrue(stats.get("truncated"), "rounds truncation should trigger on 50 messages with keep_rounds=2")
         # Actual keys (per source inspection)
@@ -2985,6 +2991,10 @@ class TestPhase1RoundsBudgetIterate(unittest.TestCase):
             patch.object(proxy, "PROXY_CTX_KEEP_ROUNDS", 10), patch.object(proxy_state, "PROXY_CTX_KEEP_ROUNDS", 10),
             # Tight budget so iteration is forced.
             patch.object(proxy, "PROXY_CHARS_EXPANSION", 30_000), patch.object(proxy_state, "PROXY_CHARS_EXPANSION", 30_000),
+            # DEF-331: rounds 截断的 LLM 压缩助手未 mock 会真连生产后端 :8081
+            # （带的是 proxy_state 默认模型码 → 后端 model_not_found）。
+            patch.object(truncation, "_compress_middle_with_llm", return_value=None),
+            patch.object(truncation, "_merge_summaries_with_llm", return_value=None),
         ]
         for p in self._patches:
             p.start()
@@ -3158,6 +3168,9 @@ class TestPhase1RoundsStrategyBudgetLoop(unittest.TestCase):
             patch.object(proxy, "PROXY_CTX_TRUNCATE_STRATEGY", "rounds"), patch.object(proxy_state, "PROXY_CTX_TRUNCATE_STRATEGY", "rounds"),
             patch.object(proxy, "PROXY_CTX_KEEP_ROUNDS", 10), patch.object(proxy_state, "PROXY_CTX_KEEP_ROUNDS", 10),
             patch.object(proxy, "PROXY_CHARS_EXPANSION", 40_000), patch.object(proxy_state, "PROXY_CHARS_EXPANSION", 40_000),
+            # DEF-331: 同上——LLM 压缩助手必须 mock，禁止单测连生产后端。
+            patch.object(truncation, "_compress_middle_with_llm", return_value=None),
+            patch.object(truncation, "_merge_summaries_with_llm", return_value=None),
         ]
         for p in self._patches:
             p.start()

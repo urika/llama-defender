@@ -169,6 +169,7 @@ docs/
 
 | 文档 | 说明 |
 |------|------|
+| `unit-test-live-backend-leak-20261104.md` | **单测层真连生产后端 ⇒ 后端刷 5,895 条 model_not_found（DEF-331）**：根因＝truncation 的 LLM 压缩助手未 mock 时按 proxy_state 默认值真连 :8081 且带生产后端不服务的默认模型码（用例只断言压缩是否触发 ⇒ 泄漏隐形）；修复＝`test/lib/config_sentinel.py` 新增 live-backend 硬门（回环 urlopen 就地拦截并让整层失败）+ 5 个单测文件补 mock；附每轮 25 真请求 + ~30 探活对批期的污染面与「单测可能触发付费云回退」的隐患 |
 | `splash-memory-budget-tuning-20261104.md` | **splash 内存预算调优 + 批间重置脚本**：退化根因三层拆解（Metal 预算被 auto 撑爆 → SSD 配额与 Metal cap 打架 → 累积不衰减）；`--max-memory 28G` / `--max-cache-disk 16G` / 去 `--persistent-cache` 三段调整与代价；新增 `tools/reset-backend-cache.sh`（优雅停 → 清 prefix-cache → 重启 → 验收）与首跑暴露的两个 bug（误杀辅助引擎、`$var（` 被 bash 吞字）；含 `model_not_found` 5,895 次待办与 epoch 阈值方案的否决依据 |
 | `micro-turn-ctx-recall-fix-20261029.md` | **ctx_recall 死环修复 + micro-turn 代答启用**：根因＝注入门只看 PD_ENABLED 而代答门要 MICRO_TURN（且进程比 conf 旧 22 秒）；修法＝「不能应答就不广告」+ 重启代理载入；含端到端探针实证（[MICRO_TURN] self-answered）、治疗臂口径变化记录与回滚步骤 |
 | `monitor-auto-restart-upgrade-20261027.md` | **监控自动重启能力升级**：「2026-10-26 残留劣化/swap 膨胀能否避免」的结论与落地——清场/劣化两判据拆分、冷却与退避防重启风暴、swap 根因判据（只告警不自动重启系统）、AUTO_RESTART 经 launchd 正式启用 |

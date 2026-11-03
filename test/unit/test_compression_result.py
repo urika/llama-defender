@@ -9,6 +9,7 @@ import inspect
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _REPO_ROOT not in sys.path:
@@ -167,7 +168,10 @@ class TestTruncateReturnsCompressionResult(unittest.TestCase):
         for i in range(20):
             msgs.append(_assistant_tool_use(f"t{i}"))
             msgs.append(_user_tool_result(f"t{i}", content="x" * 20000))
-        out, stats = tc.truncate_messages_if_needed(msgs, strategy="rounds", keep_rounds=2)
+        # DEF-331: rounds 路径的 LLM 压缩助手未 mock 时真连生产后端 :8081。
+        with patch.object(tc, "_compress_middle_with_llm", return_value=None), \
+             patch.object(tc, "_merge_summaries_with_llm", return_value=None):
+            out, stats = tc.truncate_messages_if_needed(msgs, strategy="rounds", keep_rounds=2)
         self.assertEqual(stats.get("strategy"), "rounds")
         sub = stats.get("sub", {})
         self.assertIn("rounds_compression", sub)

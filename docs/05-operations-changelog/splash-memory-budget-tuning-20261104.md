@@ -95,10 +95,14 @@ tools/reset-backend-cache.sh --drain-wait 120
 
 ## 4. 待办 / 遗留
 
-1. **`model_not_found` 累计 5,895 次**（本次改动**之前**就存在，11-04 04:29 仍出现 24 次，与同期 6 次成功
-   并存 → 有实际失败请求）：代理把路由别名（如 `claude-sonnet-4-6`）原样转发给 splash，而 splash 只认
-   `mlx-community/Qwen3.6-35B-A3B-OptiQ-4bit`。嫌疑点：`pipeline.py:3992-3999` 的 local model 重写分支与
-   路由条目的 `model_name` 声明。**需单独排查**（要动路由逻辑，建议批跑间隙做）。
+1. ~~**`model_not_found` 累计 5,895 次**（本次改动**之前**就存在）~~ → **已排查并修复（DEF-331）**：
+   根因是**单测层真连生产后端**（`truncation` 的 LLM 压缩助手未 mock 时按 `proxy_state` 默认值真连
+   `:8081` 且带生产后端不服务的默认模型码），每次单测 +25 条；已在
+   `test/lib/config_sentinel.py` 加 live-backend 硬门 + 5 个单测文件补 mock 修掉。详见
+   [`unit-test-live-backend-leak-20261104.md`](unit-test-live-backend-leak-20261104.md)。
+   排查中另确认（**设计内兜底，非缺陷**）：路由 `ornith-9b` 的 `local_model` 指向 9B 引擎的模型码，
+   而在跑的是 splash/Qwen3.6-35B ⇒ 用 `model=ornith-9b` 会先本地失败再回退云端；建议在 9B 不常驻时
+   把该路由改绑 `local-default`（与 2026-10-21 对 `claude-haiku-4-5` 的处理同构）——**待办，未改**。
 2. **swap 仍 29GB**：macOS 不主动缩 swapfile；`sudo purge` 需密码，请手动执行一次。
 3. **扩配额只延后不治本**：净增速 ≈0.45GiB/h，16G 约 36h 再满 → **批间必须跑重置脚本**，
    建议固化为批跑 hygiene（每批/每夜一次）。

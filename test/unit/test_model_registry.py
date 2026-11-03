@@ -533,7 +533,13 @@ class TestRoutePoliciesJson(unittest.TestCase):
     def test_status_json_has_route_config(self):
         """R11: /api/status carries the route_config digest."""
         import admin_server
-        sj = admin_server._build_status_json()
+        # DEF-331: 状态 JSON 会真探后端(/v1/models) → 单测必须 mock。
+        with patch.object(admin_server, "_probe_backend_models",
+                          return_value={"data": [{"id": "unit-test-model"}]}), \
+             patch.object(admin_server, "_probe_backend_model_name",
+                          return_value="unit-test-model"), \
+             patch.object(admin_server, "_get_local_engines_status", return_value=[]):
+            sj = admin_server._build_status_json()
         rc = sj["route_config"]
         for k in ("route_enabled", "cloud_model", "cloud_key_set", "cloud_concurrent"):
             self.assertIn(k, rc)

@@ -24,6 +24,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 import anthropic_proxy as proxy
+import pipeline
 import proxy_state
 
 
@@ -40,6 +41,11 @@ def setUpModule():
     _MEM_PATCHERS = [
         patch.object(proxy_state, "PROXY_MEMORY_REJECT_THRESHOLD", 100, create=True),
         patch.object(proxy, "PROXY_MEMORY_REJECT_THRESHOLD", 100, create=True),
+        # DEF-331: 本文件会真调 Handler.do_POST → 未拦截时 dispatch 真连生产后端
+        # (:8081/v1/chat/completions)，带的是 proxy_state 默认模型码 → 后端刷
+        # model_not_found。拦截由 test/lib/config_sentinel.py 的 live-backend guard
+        # 统一负责（回环 urlopen 就地抛错，请求不外发）——本文件不再单独 patch
+        # dispatch（那会连 413 判定一起抹掉：体积闸就在 dispatcher 里）。
     ]
     for p in _MEM_PATCHERS:
         p.start()
@@ -180,6 +186,11 @@ class TestPayloadSizeLimit(unittest.TestCase):
     @patch.object(proxy, "PROXY_METRICS_ENABLED", False)
     @patch.object(proxy_state, "PROXY_METRICS_ENABLED", False)
     @patch.object(proxy_state, "PROXY_MAX_REQUEST_BYTES", LOCAL_LIMIT)
+    # DEF-331: 未超限的请求会一路走到 dispatch（真连生产后端）。本例只断言
+    # "没有被 413 拦下"，不需要真后端 → 把 dispatch 换成空实现（体积闸在 413
+    # 用例里已单独覆盖，故只在本例打补丁）。
+    @patch.object(pipeline.BackendDispatcher, "_do_dispatch",
+                  lambda self, ctx, base_url, api_key: None)
     def test_under_limit_not_rejected(self):
         """Content-Length < PROXY_MAX_REQUEST_BYTES -> not 413-rejected."""
         body = _build_body(100)

@@ -8,12 +8,39 @@ risk from the Phase 0 module extraction).
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 import admin_server
+
+
+# ---------------------------------------------------------------------------
+# DEF-331（2026-11-04）：本文件的用例会调 _build_status_html() / _build_status_json()，
+# 它们内部真探后端 /v1/models（主后端 :8081 与辅助引擎 :8084）⇒ 单测每次都在
+# 打在跑的真实服务上。模块级统一 mock 掉探针，语义不变（用例只断言 HTML/JSON 结构）。
+# ---------------------------------------------------------------------------
+_PROBE_PATCHERS = []
+
+
+def setUpModule():
+    global _PROBE_PATCHERS
+    _PROBE_PATCHERS = [
+        patch.object(admin_server, "_probe_backend_models",
+                     return_value={"data": [{"id": "unit-test-model"}]}),
+        patch.object(admin_server, "_probe_backend_model_name",
+                     return_value="unit-test-model"),
+        patch.object(admin_server, "_get_local_engines_status", return_value=[]),
+    ]
+    for _p in _PROBE_PATCHERS:
+        _p.start()
+
+
+def tearDownModule():
+    for _p in _PROBE_PATCHERS:
+        _p.stop()
 
 
 class TestModuleImports(unittest.TestCase):

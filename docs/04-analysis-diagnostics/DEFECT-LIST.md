@@ -613,6 +613,16 @@
 | **验收（2026-10-30）** | 新增 `test/unit/test_context_overflow.py`（12 例：包装后分类/直接分类/超时不受影响/无环链/闩的同量级拦截·请求变大拦截·变小放行·跨会话隔离·TTL 过期·空输入·会话数上限）；unit **2163 passed** / signature / snapshot / trace 全绿。 |
 | **遗留** | ① 云端回退链今日实测不可用（cloud_errors 今日 156 条：503×108「down」、DNS 类 30 条、400×20、401×6「bad key」），且「emergency fallback to local」**零命中** ⇒ 云失败时的回落路径未被验证；② 客户端侧的「Invalid 'Authorization' header or token.」**不出自本代理**（代理日志与 cloud_errors 均 0 命中）⇒ 属客户端凭据问题，另案。 |
 
+### DEF-331: 单测层真连生产后端 ⇒ 后端每次刷 25 条 model_not_found，且请求打在跑的真实引擎上（P2） — ✅ 已修复（2026-11-04）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | splash 后端日志累计 **5,895** 次 `Error · model_not_found · POST /v1/chat/completions`（2026-11-04 排查时既有；单测每跑一次 +25）。同期引擎还在正常服务批期请求 ⇒ 错误日志被单测噪音淹没，真故障会被埋没。 |
+| **根因** | `test/run_tests.sh` 声明 unit 层是 “pure logic, **no network**”，但 `truncation._compress_middle_with_llm` / `_merge_summaries_with_llm` 在未 mock 时按 `proxy_state` 默认值真连 `http://127.0.0.1:8081/v1` —— **那就是在跑的生产后端**；且带的是 `proxy_state` 默认 `MODEL_NAME`（`unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit`，生产后端并不服务的模型码）⇒ 后端 404 `model_not_found`。用例只断言“压缩是否触发”，404 被助手 catch 后退回规则压缩，用例照样通过 ⇒ 泄漏长期隐形。另有三类只读泄漏：`admin_server._probe_backend_models`（探 `:8081/v1/models`）、`admin_server._get_local_engines_status`（探 `:8084/v1/models`）、`test_payload_limit` 的 `Handler.do_POST` 真 dispatch。肇事路径（urllib 栈实测）：`truncation.truncate_messages_if_needed → _apply_rounds_truncation → _incremental_compress → _compress_middle_with_llm → urllib.request.urlopen(http://127.0.0.1:8081/v1/chat/completions)`。 |
+| **影响面** | ① 每次单测（含每次 pre-commit）向在跑的引擎打 **25 个真请求 + ~30 个探活请求** → 污染批期的引擎负载/前缀缓存/指标面（与同期的 KV 累积、TTFT 恶化叠加）；② 后端错误日志被刷爆；③ 隐患：本地失败会走 `PROXY_ROUTE_FALLBACK_ENABLED`（默认 **true**）的云端回退 —— 若开发者 shell 里有 `PROXY_CLOUD_API_KEY`，单测会发出**付费**云请求（本次环境无 key，未实际产生费用，但风险存在）。 |
+| **修复（2026-11-04）** | ① `test/lib/config_sentinel.py` 增第二道哨兵 `LiveBackendGuard`：拦截所有回环地址的 `urlopen` → 就地抛错（助手退回规则压缩，**用例语义不变**）+ 记录肇事调用点；套件结束报出清单并**让整层失败** —— 把“单测不得触网”从注释约定变成硬门。② 补齐 mock：`test_proxy_fallback.py`（3 个类）、`test_compression_result.py`、`test_admin_server.py`（模块级拦探针）、`test_model_registry.py`（状态 JSON 探针）、`test_payload_limit.py`（仅“未超限”用例把 dispatch 置空 —— 体积闸在 413 用例里已单独覆盖，故只在该例打补丁，避免连 413 判定一起抹掉）。 |
+| **验收（2026-11-04）** | `bash test/run_tests.sh --unit` → **2222 passed**（skipped=11，config sentinel 零漂移 ✓）；单测期间后端 `model_not_found` 增量 **0**（此前每次 +25）；UNIT-GUARD 命中 **0**；signature / snapshot 全绿。 |
+
 ## 五、缺陷分布与统计
 
 ### 5.1 按严重度（截至 2026-09-06）
