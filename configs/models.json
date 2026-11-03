@@ -459,9 +459,10 @@
         "deepseek-flash"
       ],
       "behavior": "prefer",
-      "local_model": "ornith-9b",
+      "local_model": "local-default",
       "threshold_factor": 2.0,
-      "memory_bias": 0
+      "memory_bias": 0,
+      "_note": "2026-11-04: local_model 由 'ornith-9b' 改为 'local-default' —— 与 2026-10-21 对 claude-haiku-4-5 的处理同构。起因：provider local-9b 的 base_url 写死 :8084(Ornith-1.5-9B)，而该引擎**未常驻**(active conf 的 CONFIG_AUTOSTART_AUX 只有 embedgemma2)⇒ 用 model=ornith-9b 请求时，本地臂把模型码 'ornith-ai/Ornith-1.5-9B-MLX-4bit' 发给在跑的 splash/Qwen3.6-35B → 后端 404 model_not_found → 代理本地失败再回退计费云端(实测 proxy_route.reason=local_failure_fallback → glm-5.3-flash-cn)。改绑 local-default 后：目标=当前常驻本地引擎(:8081, base_url_env=LLAMA_BASE_URL)，模型码回落 _ps.MODEL_NAME ⇒ 本地直接命中，不再有失败尝试与云端回退。回退条件：若把 Ornith 9B 拉起为常驻引擎(含 CONFIG_AUTOSTART_AUX=ornith-9b + 端口 8084 监听)，改回 'ornith-9b' 即可——models['ornith-9b'](provider=local-9b, model_name=ornith-ai/Ornith-1.5-9B-MLX-4bit) 条目**保留未动**，回退只改本字段。"
     }
   },
   "defaults": {

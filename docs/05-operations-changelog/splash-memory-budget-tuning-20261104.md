@@ -101,8 +101,10 @@ tools/reset-backend-cache.sh --drain-wait 120
    `test/lib/config_sentinel.py` 加 live-backend 硬门 + 5 个单测文件补 mock 修掉。详见
    [`unit-test-live-backend-leak-20261104.md`](unit-test-live-backend-leak-20261104.md)。
    排查中另确认（**设计内兜底，非缺陷**）：路由 `ornith-9b` 的 `local_model` 指向 9B 引擎的模型码，
-   而在跑的是 splash/Qwen3.6-35B ⇒ 用 `model=ornith-9b` 会先本地失败再回退云端；建议在 9B 不常驻时
-   把该路由改绑 `local-default`（与 2026-10-21 对 `claude-haiku-4-5` 的处理同构）——**待办，未改**。
+   而在跑的是 splash/Qwen3.6-35B ⇒ 用 `model=ornith-9b` 会先本地失败再回退云端。**已于同日修复**
+   （`configs/models.json` 该路由 `local_model` 改绑 `local-default`，与 2026-10-21 对
+   `claude-haiku-4-5` 的处理同构；9B 未常驻时不再有失败尝试与计费云回退；
+   `models['ornith-9b']` 条目保留，9B 拉起为常驻引擎时改回一个字段即可）。
 2. **swap 仍 29GB**：macOS 不主动缩 swapfile；`sudo purge` 需密码，请手动执行一次。
 3. **扩配额只延后不治本**：净增速 ≈0.45GiB/h，16G 约 36h 再满 → **批间必须跑重置脚本**，
    建议固化为批跑 hygiene（每批/每夜一次）。

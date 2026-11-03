@@ -89,10 +89,14 @@ bash test/run_tests.sh --snapshot    ✓ all behavior snapshots match
 
 - `docs/04-analysis-diagnostics/DEFECT-LIST.md` DEF-331 已登记（权威缺陷台账）。
 - 顺带确认（**非本次缺陷**）：路由表里 `ornith-9b` 的 `local_model` 指向 `ornith-ai/Ornith-1.5-9B-MLX-4bit`，
-  而在跑的本地后端是 splash/Qwen3.6-35B ⇒ 用 `model=ornith-9b` 请求会先打本地失败再回退云端
-  （实测 `proxy_route.reason=local_failure_fallback`，落到 glm-5.3-flash-cn）。这是**设计内的兜底**，
-  但若 9B 引擎不常驻，建议把该路由的 `local_model` 改绑 `local-default`（与 2026-10-21 对
-  `claude-haiku-4-5` 的处理同构），避免每次都走一次失败的本地尝试。**待办，未改。**
+  而在跑的本地后端是 splash/Qwen3.6-35B（provider `local-9b` 的 base_url 写死 :8084，**该端口无监听**
+  ——9B 未常驻）⇒ 用 `model=ornith-9b` 请求会先打本地失败再回退云端（实测
+  `proxy_route.reason=local_failure_fallback`，落到 glm-5.3-flash-cn）。这是**设计内的兜底**，
+  但每次都白跑一次本地尝试。**已于同日修复**：`configs/models.json` 该路由 `local_model` 改绑
+  `local-default`（与 2026-10-21 对 `claude-haiku-4-5` 的处理同构）⇒ 本地臂直接命中常驻引擎，
+  不再有失败尝试与云端回退；`models['ornith-9b']`（provider=local-9b）条目**保留未动**，
+  9B 拉起为常驻引擎时改回一个字段即可。目录热重载即生效（catalog_hash
+  `ee8a67eae102af55` → `63ec4b411bf821cc`，无需重启代理）。
 
 ## 7. 参考
 
