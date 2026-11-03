@@ -383,6 +383,14 @@ PROXY_CTX_RECALL_STREAK_STALE_TURNS = int(os.environ.get(
     get_default("PROXY_CTX_RECALL_STREAK_STALE_TURNS")))
 
 # Session continuation
+# 2026-11-04: 代理侧会话缓存的 TTL / 容量退出（消费方 session_cache.py）
+PROXY_SESSION_CACHE_TTL_S = int(os.environ.get(
+    "PROXY_SESSION_CACHE_TTL_S", get_default("PROXY_SESSION_CACHE_TTL_S")))
+PROXY_SESSION_CACHE_MAX_ENTRIES = int(os.environ.get(
+    "PROXY_SESSION_CACHE_MAX_ENTRIES", get_default("PROXY_SESSION_CACHE_MAX_ENTRIES")))
+PROXY_SESSION_CACHE_MAX_CHARS = int(os.environ.get(
+    "PROXY_SESSION_CACHE_MAX_CHARS", get_default("PROXY_SESSION_CACHE_MAX_CHARS")))
+
 PROXY_SESSION_CONTINUATION_ENABLED = os.environ.get(
     "PROXY_SESSION_CONTINUATION_ENABLED", "true").lower() in ("1", "true", "yes")
 PROXY_SESSION_CONTINUATION_MIN_REQUESTS = int(os.environ.get(

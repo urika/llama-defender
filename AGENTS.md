@@ -75,6 +75,8 @@ Cloud:  Client (Anthropic SDK) → anthropic_proxy.py:4000 → DeepSeek / OpenAI
 ./manage.sh status             # PID、内存、API 健康、当前模型
 ./manage.sh logs [N]           # 查看后端日志（默认 50 行）
 ./manage.sh proxy-logs [N]     # 查看代理日志（默认 50 行）
+./manage.sh rotate-logs         # 轮转后端日志（copytruncate 50MB×3；watchdog 运行时自动轮转）
+./manage.sh cleanup-logs        # 按保留期清理诊断日志（--keep-days N --keep-ctx-runs K --include-evidence --dry-run）
 ./manage.sh list               # 列出所有可用配置
 ./manage.sh switch <name>      # 切换 active.conf 软链（非交互）
 ./manage.sh current            # 显示当前配置详情
@@ -425,6 +427,14 @@ git commit --no-verify               # 绕过所有钩子
 
 最常用速查：压缩档 `PROXY_COMPRESSION_PROFILE=balanced`（默认）| `aggressive`（长上下文）| `conservative`（质量敏感）；
 本地并发恒 `PROXY_MAX_CONCURRENT=1`（48GB OOM 红线）；批期红线见 §8 与 `docs/05-operations-changelog/` runbook。
+
+> **代理侧会话缓存的退出机制**（2026-11-04，`session_cache.py`）：`_SESSION_LAST_MESSAGES`（每会话一份整份消息快照）
+> / `_LOOP_SESSION_STATE` / `_SESSION_REQUEST_COUNT` 三表由 `PROXY_SESSION_CACHE_TTL_S`（默认 3600s）、
+> `PROXY_SESSION_CACHE_MAX_ENTRIES`（1000）、`PROXY_SESSION_CACHE_MAX_CHARS`（32M，只限总字符不只限条数）三重约束，
+> 消费方 `session_cache.py`（写路径收敛入口 + 60s 节流 sweep），旋钮在 `proxy_config.CONFIG_REGISTRY` 注册可热生效。
+> **批间重置**用 `tools/reset-backend-cache.sh --yes`（优雅停 → 清 Splash prefix-cache → 重启 → 4 项验收）；
+> 引擎侧 KV/state 无自愈路径（`--idle-release` 只卸权重），扩配额只延后不治本。详见
+> `docs/05-operations-changelog/session-cache-ttl-and-log-hygiene-20261104.md`。
 
 ---
 

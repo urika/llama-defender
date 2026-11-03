@@ -834,6 +834,9 @@ _start_splash() {
         args+=(--api-key "$SPLASH_API_KEY")
     fi
 
+    # 启动前轮转后端日志（copytruncate；子进程 fd 保持有效）
+    _rotate_all_logs
+
     nohup splash "${args[@]}" >> "$LOGFILE" 2>&1 &
     local new_pid=$!
     echo "$new_pid" > "$PIDFILE"
@@ -1467,6 +1470,147 @@ cmd_proxy_logs() {
     else
         warn "日志文件不存在: $PROXY_LOGFILE"
     fi
+}
+
+# ============================================================
+# 日志轮转（copytruncate）
+# ------------------------------------------------------------
+# 为什么必须 copytruncate 而不是 mv：后端子进程的 stdout 是 shell 重定向
+# 打开的 fd，mv 换名后子进程仍写旧 inode → 磁盘空间不释放（这正是
+# logs/llama-server.log 涨到 267MB 的原因）。copytruncate 保留 inode、
+# 只清内容 → 正在写的进程不丢 fd。
+# 口径与代理自身一致（proxy_logging.py: PROXY_LOG_ROTATE_MB=50 / KEEP=3）。
+# ============================================================
+_rotate_log_file() {
+    local file="$1"
+    local max_mb="${2:-50}"
+    local keep="${3:-3}"
+    [[ -f "$file" ]] || return 0
+    local size_bytes max_bytes
+    size_bytes="$(stat -f%z "$file" 2>/dev/null || echo 0)"
+    max_bytes=$(( max_mb * 1024 * 1024 ))
+    if (( size_bytes <= max_bytes )); then
+        return 0
+    fi
+    local i
+    for (( i = keep - 1; i >= 1; i-- )); do
+        if [[ -f "${file}.${i}" ]]; then
+            mv -f "${file}.${i}" "${file}.$(( i + 1 ))"
+        fi
+    done
+    # .1 只保留尾部 max_bytes（整份拷贝会让备份随原始文件一起膨胀 ⇒ 磁盘不封顶）
+    tail -c "$max_bytes" "$file" > "${file}.1" 2>/dev/null || cp -f "$file" "${file}.1"
+    : > "$file"   # 截断但保留 inode
+    info "日志轮转: $(basename "$file") ${size_bytes}B → .1（保留 ${keep} 份，上限 ${max_mb}MB）"
+}
+
+# 轮转所有【无自带轮转】的日志（代理日志自己轮转，不碰）
+_rotate_all_logs() {
+    _rotate_log_file "$LOGFILE" "${LOG_ROTATE_MB:-50}" "${LOG_ROTATE_KEEP:-3}"
+}
+
+cmd_rotate_logs() {
+    _rotate_all_logs
+    info "轮转完成（后端日志 ${LOGFILE}）"
+}
+
+# ============================================================
+# 日志清理（按保留期）
+# ------------------------------------------------------------
+# 现状（2026-11-04 体检）：仓库 logs/ 已 2.9GB，且**没有任何清理入口**——
+#   logs/diag        2.1GB（manifest/ 每次会话一个文件，日增 ~1k）
+#   logs/ctx_case    每次门跑一个目录（39 个 / 113MB）
+#   logs/cloud_errors_YYYYMMDD.jsonl  每日文件，从不删（133MB）
+# 本命令按保留期清理，并**保护** rerun gate 的输入
+# （logs/diag/sessions.jsonl = 会话级 epoch_count 口径来源）。
+# ============================================================
+cmd_cleanup_logs() {
+    local keep_days=30
+    local keep_ctx_runs=10
+    local dry_run=0
+    local include_evidence=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --keep-days)     keep_days="${2:-30}"; shift ;;
+            --keep-ctx-runs) keep_ctx_runs="${2:-10}"; shift ;;
+            --include-evidence) include_evidence=1 ;;
+            --dry-run)       dry_run=1 ;;
+            *) warn "未知参数: $1（--help 看用法）"; return 1 ;;
+        esac
+        shift
+    done
+
+    local logs_dir="$SCRIPT_DIR/logs"
+    local diag_dir="$logs_dir/diag"
+    # 顶层台账类文件：rerun gate 的输入 + 审计轨迹 → 永久保护
+    local protected=("sessions.jsonl" "experiments.jsonl" "hbe.jsonl" "hbe.jsonl.1")
+    # 高频增长、可再生的子树 → 默认清理对象
+    local prunable=("manifest" "orig" "ledger" "index" "chunks" "lcp_trace")
+    # 文档引用的历史证据子树（evidence-exp9 / archive*）→ 默认保护，
+    # 需要 --include-evidence 才纳入清理范围
+    local evidence=("evidence-exp9" "archive" "archive-req")
+    local n_files=0 n_bytes=0 f size base skip keep d
+
+    info "清理日志（保留期 ${keep_days} 天，ctx_case 保留最近 ${keep_ctx_runs} 次）"
+    if (( include_evidence == 1 )); then
+        warn "--include-evidence：历史证据子树（evidence-exp9 / archive*）也纳入清理范围"
+        prunable+=("${evidence[@]}")
+    else
+        info "历史证据子树已保护（evidence-exp9 / archive / archive-req），如需清理加 --include-evidence"
+    fi
+
+    # 1) diag 下可清理子树里的过期文件
+    for sub in "${prunable[@]}"; do
+        [[ -d "$diag_dir/$sub" ]] || continue
+        while IFS= read -r -d '' f; do
+            base="$(basename "$f")"
+            skip=0
+            for p in "${protected[@]}"; do
+                if [[ "$base" == "$p" ]]; then skip=1; break; fi
+            done
+            if (( skip == 1 )); then continue; fi
+            size="$(stat -f%z "$f" 2>/dev/null || echo 0)"
+            n_files=$(( n_files + 1 )); n_bytes=$(( n_bytes + size ))
+            if (( dry_run == 0 )); then rm -f "$f"; fi
+        done < <(find "$diag_dir/$sub" -type f -mtime "+$keep_days" -print0 2>/dev/null)
+    done
+
+    # 2) ctx_case 跑批目录：只留最近 N 个
+    if [[ -d "$logs_dir/ctx_case" ]]; then
+        local keep_list
+        keep_list="$(ls -1dt "$logs_dir/ctx_case"/run-* 2>/dev/null | head -n "$keep_ctx_runs" || true)"
+        while IFS= read -r -d '' f; do
+            keep=0
+            while IFS= read -r d; do
+                if [[ -n "$d" && "$d" == "$f" ]]; then keep=1; break; fi
+            done <<< "$keep_list"
+            if (( keep == 1 )); then continue; fi
+            size="$(du -sk "$f" 2>/dev/null | cut -f1)"
+            n_files=$(( n_files + 1 )); n_bytes=$(( n_bytes + ${size:-0} * 1024 ))
+            if (( dry_run == 0 )); then rm -rf "$f"; fi
+        done < <(find "$logs_dir/ctx_case" -maxdepth 1 -mindepth 1 -type d -print0 2>/dev/null)
+    fi
+
+    # 3) cloud_errors 每日文件
+    while IFS= read -r -d '' f; do
+        size="$(stat -f%z "$f" 2>/dev/null || echo 0)"
+        n_files=$(( n_files + 1 )); n_bytes=$(( n_bytes + size ))
+        if (( dry_run == 0 )); then rm -f "$f"; fi
+    done < <(find "$logs_dir" -maxdepth 1 -name "cloud_errors_*.jsonl" -mtime "+$keep_days" -print0 2>/dev/null)
+
+    # 4) 空的 manifest 子目录顺带清掉
+    if [[ -d "$diag_dir/manifest" ]]; then
+        while IFS= read -r -d '' f; do
+            if (( dry_run == 0 )); then rmdir "$f" 2>/dev/null || true; fi
+        done < <(find "$diag_dir/manifest" -mindepth 1 -type d -empty -print0 2>/dev/null)
+    fi
+
+    if (( dry_run == 1 )); then
+        info "[dry-run] 将删除 ${n_files} 项，约 $(( n_bytes / 1024 / 1024 )) MB（未实际删除）"
+    else
+        info "已清理 ${n_files} 项，释放约 $(( n_bytes / 1024 / 1024 )) MB"
+    fi
+    info "永久保护：logs/diag/{sessions,experiments,hbe}.jsonl（rerun gate 输入 / 审计轨迹）"
 }
 
 # ============================================================
@@ -2328,6 +2472,8 @@ _watchdog_loop() {
 
     while true; do
         sleep "$interval"
+        # 顺手轮转无自带轮转的后端日志（copytruncate）
+        _rotate_all_logs
 
         local now
         now=$(date +%s)
@@ -2687,6 +2833,8 @@ llama.cpp / Rapid-MLX 服务管理脚本
   watchdog-status      查看 watchdog 运行状态 (JSON)
   logs [N]             查看最后 N 行后端日志 (默认 50)
   proxy-logs [N]       查看最后 N 行代理日志 (默认 50)
+  rotate-logs          轮转后端日志（copytruncate，50MB×3；watchdog 运行时自动轮转）
+  cleanup-logs         按保留期清理诊断日志（--keep-days N --keep-ctx-runs K --dry-run）
 
 调用契约:
   所有变更命令 (start/stop/restart/start-backend/stop-backend/switch/reload)
@@ -2852,6 +3000,12 @@ main() {
             ;;
         proxy-logs)
             cmd_proxy_logs "${2:-50}"
+            ;;
+        rotate-logs)
+            cmd_rotate_logs
+            ;;
+        cleanup-logs)
+            cmd_cleanup_logs "${@:2}"
             ;;
         list|configs)
             cmd_list

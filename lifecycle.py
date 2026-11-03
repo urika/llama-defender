@@ -99,6 +99,16 @@ def _classify_lifecycle_stage(messages, session_id=None):
             request_count = _ps._SESSION_REQUEST_COUNT.get(session_id, 0)
             is_continuation = request_count >= _ps.PROXY_SESSION_CONTINUATION_MIN_REQUESTS
             _ps._SESSION_REQUEST_COUNT[session_id] = request_count + 1
+        # 2026-11-04: 会话缓存 TTL 的触达点（_SESSION_REQUEST_COUNT 此前
+        # 只有自增、无任何退出 ⇒ 每会话永久占一条）。
+        # ⚠️ 必须放在锁块【之外】：_state_lock 是非可重入 threading.Lock，
+        #    在锁内触发 session_cache 的清理路径 ⇒ 同线程自死锁 ⇒ 代理整条
+        #    管线挂死（2026-11-04 实测：请求全超时、引擎收不到任何请求）。
+        try:
+            import session_cache
+            session_cache.touch_session_cache(session_id)
+        except Exception:
+            pass
 
     # Aggressive branch: continuation + above-EXPANSION payload. Return a
     # saturation-grade config regardless of the raw stage mapping. This

@@ -675,6 +675,25 @@ CONFIG_REGISTRY = {
     },
 
     # ---- Session continuation ----
+    "PROXY_SESSION_CACHE_TTL_S": {
+        "defaults": {"all": "3600"},
+        "type": "int", "scope": "reloadable",
+        "doc": "Idle seconds before a session's proxy-side cache entries "
+               "(_SESSION_LAST_MESSAGES / _LOOP_SESSION_STATE / "
+               "_SESSION_REQUEST_COUNT) are evicted. 0 disables TTL eviction.",
+    },
+    "PROXY_SESSION_CACHE_MAX_ENTRIES": {
+        "defaults": {"all": "1000"},
+        "type": "int", "scope": "reloadable",
+        "doc": "Max entries per proxy-side session cache table (oldest evicted first).",
+    },
+    "PROXY_SESSION_CACHE_MAX_CHARS": {
+        "defaults": {"all": "32000000"},
+        "type": "int", "scope": "reloadable",
+        "doc": "Max total characters across _SESSION_LAST_MESSAGES snapshots "
+               "(one snapshot per session, grows with context length). "
+               "Oldest entries evicted first.",
+    },
     "PROXY_SESSION_CONTINUATION_ENABLED": {
         "defaults": {"all": "true"},
         "type": "bool", "scope": "reloadable",

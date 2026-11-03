@@ -116,6 +116,12 @@ def _import_truncation():
     return truncation
 
 
+def _sc_set_loop_state(session_id, state):
+    """写 _LOOP_SESSION_STATE 并触达 TTL（收敛入口，见 session_cache.py）。"""
+    import session_cache
+    session_cache.set_loop_state(session_id, state)
+
+
 def _import_message_converter():
     import message_converter
     return message_converter
@@ -2347,7 +2353,7 @@ class LoopIntervention(PipelineStage):
             if ctx.session_id:
                 session_loop = _ps._LOOP_SESSION_STATE.get(ctx.session_id, {"level": 0, "triggers": 0})
                 if session_loop["level"] > 0:
-                    _ps._LOOP_SESSION_STATE[ctx.session_id] = {"level": 0, "triggers": session_loop.get("triggers", 0)}
+                    _sc_set_loop_state(ctx.session_id, {"level": 0, "triggers": session_loop.get("triggers", 0)})
             ctx.loop_level = 0
             ctx.loop_tool_name = None
             return ctx
@@ -2420,16 +2426,16 @@ class LoopIntervention(PipelineStage):
             # Persist loop state
             if ctx.session_id:
                 session_loop = _ps._LOOP_SESSION_STATE.get(ctx.session_id, {"level": 0, "triggers": 0})
-                _ps._LOOP_SESSION_STATE[ctx.session_id] = {
+                _sc_set_loop_state(ctx.session_id, {
                     "level": loop_level,
                     "triggers": session_loop.get("triggers", 0) + 1,
-                }
+                })
         else:
             # Reset session loop state if we were looping but now below threshold
             if ctx.session_id:
                 session_loop = _ps._LOOP_SESSION_STATE.get(ctx.session_id, {"level": 0, "triggers": 0})
                 if session_loop["level"] > 0 and ctx.max_run < _ps.PROXY_LOOP_THRESHOLD:
-                    _ps._LOOP_SESSION_STATE[ctx.session_id] = {"level": 0, "triggers": session_loop.get("triggers", 0)}
+                    _sc_set_loop_state(ctx.session_id, {"level": 0, "triggers": session_loop.get("triggers", 0)})
 
         ctx.loop_level = loop_level
         ctx.loop_tool_name = loop_tool_name
@@ -3778,11 +3784,11 @@ class PrefixRatioComputer(PipelineStage):
             f"previous={len(previous_messages) if previous_messages else 0} msgs)")
 
         if session_id:
-            with _ps._state_lock:
-                # Bound memory for the session message cache
-                if len(_ps._SESSION_LAST_MESSAGES) > 1000:
-                    _ps._SESSION_LAST_MESSAGES.pop(next(iter(_ps._SESSION_LAST_MESSAGES)), None)
-                _ps._SESSION_LAST_MESSAGES[session_id] = [dict(m) for m in ctx.messages]
+            # DEF-331 后续（2026-11-04）：快照写入收敛到 session_cache 的唯一入口
+            # —— 原先这里是内联的"条数>1000 就 pop 最旧"，只封条数不封体量
+            # （单条快照随会话上下文线性增长），且没有时间维度的退出。
+            import session_cache as _sc
+            _sc.store_last_messages(session_id, ctx.messages)
 
         return ctx
 

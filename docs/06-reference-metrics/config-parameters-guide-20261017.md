@@ -103,6 +103,16 @@
 | `PROXY_DIAG_TIMINGS_SOURCE` | `auto` | prefill 数来源：`auto`（响应体 timings 探测，无则字段缺省）/ `off` |
 | `PROXY_CACHE_LCP_SNAPDOWN` | `1` | LCP snap-down（GDN 线性态检查点续算，Gate A 验证 29.7×）；生产画像见 `tools/lcp_trace_analyzer.py` 归档 |
 
+### 11.6b 代理侧会话缓存退出参数（2026-11-04，reloadable）
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `PROXY_SESSION_CACHE_TTL_S` | `3600` | 会话闲置多久后，其代理侧缓存条目被淘汰（秒）。作用面：`_SESSION_LAST_MESSAGES`（每会话一份**整份消息快照**）、`_LOOP_SESSION_STATE`（循环干预态）、`_SESSION_REQUEST_COUNT`（continuation 计数）。0 = 关闭 TTL 淘汰。消费方 `session_cache.py`，自 60s 节流 |
+| `PROXY_SESSION_CACHE_MAX_ENTRIES` | `1000` | 上述每张表的条数上限（最旧先淘汰）。此前 `_LOOP_SESSION_STATE` / `_SESSION_REQUEST_COUNT` **完全无上限** |
+| `PROXY_SESSION_CACHE_MAX_CHARS` | `32000000` | `_SESSION_LAST_MESSAGES` 的**总字符**上限（单条快照随会话上下文线性增长 ⇒ 只限条数挡不住内存）。超限逐出最旧条目 |
+
+> 退出机制的盘点见 `docs/05-operations-changelog/session-cache-ttl-and-log-hygiene-20261104.md`。
+
 ### 11.7 循环干预与 fnf 缓解参数（fnf 一期 F1/F2/F3'＋F4 证据流/饱和升级，2026-10-26 / 10-31 扩展，全部 reloadable，缺省关＝零行为变化）
 
 | 参数 | 默认值 | 说明 |
