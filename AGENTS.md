@@ -433,6 +433,8 @@ git commit --no-verify               # 绕过所有钩子
 > `PROXY_SESSION_CACHE_MAX_ENTRIES`（1000）、`PROXY_SESSION_CACHE_MAX_CHARS`（32M，只限总字符不只限条数）三重约束，
 > 消费方 `session_cache.py`（写路径收敛入口 + 60s 节流 sweep），旋钮在 `proxy_config.CONFIG_REGISTRY` 注册可热生效。
 > **批间重置**用 `tools/reset-backend-cache.sh --yes`（优雅停 → 清 Splash prefix-cache → 重启 → 4 项验收）；
+> **批跑自动接入**用 `tools/batch-boundary-reset.sh`（闸脚本自判阈值：SSD 配额/Metal 占用 ≥90% 或已有分配拒绝
+> 才重置，否则零成本跳过；fail-open，失败不打断批跑）—— swe-eval 的 `scripts/run_agent.py` 已在批界与任务界调用；
 > 引擎侧 KV/state 无自愈路径（`--idle-release` 只卸权重），扩配额只延后不治本。详见
 > `docs/05-operations-changelog/session-cache-ttl-and-log-hygiene-20261104.md`。
 

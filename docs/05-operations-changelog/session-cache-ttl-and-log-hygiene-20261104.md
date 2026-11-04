@@ -92,6 +92,36 @@
 
 代价：事故窗口内生产代理不可用（约 5 分钟），批期请求被中断，客户端重试后恢复。
 
+## 2.5 批界自动重置闸（新增 `tools/batch-boundary-reset.sh` + 批跑侧接入）
+
+上一版只做了"人工记得跑"。本轮把重置**接进批跑流程**，且**由闸脚本自己判断该不该重置**。
+
+### 闸脚本 `tools/batch-boundary-reset.sh`
+
+| 环节 | 行为 |
+|------|------|
+| 总开关 | `BATCH_RESET_ENABLED=0` 可关（默认开） |
+| 适用性 | 只有后端暴露 `splash_*` 指标才动作；非 splash 后端 → 直接跳过（不重启） |
+| 判据 | `splash_disk_used_bytes / disk_limit ≥ 阈值`（默认 90%）**或** `memory_current / memory_limit ≥ 阈值` **或** `denied_reservations > 0` ⇒ dirty |
+| 节流 | 距上次重置 < `BATCH_RESET_MIN_INTERVAL_S`（默认 2h）→ 跳过 |
+| 动作 | `tools/reset-backend-cache.sh --yes --drain-wait N` |
+| **fail-open** | 任何失败只告警、退出码恒 0 —— **绝不因重置失败而打断批跑** |
+| 演练 | `BATCH_RESET_DRY_RUN=1` 只报判据不动手 |
+
+> 关键设计：**不该重置就什么都不做**。一次重置 = 一次冷 prefill（30–50s）+ 模型重载，
+> 无谓触发会拖慢批跑；所以判据由引擎真实水位驱动，而不是定时。
+
+### 批跑侧接入（swe-eval）
+
+`scripts/run_agent.py` 新增 `_llama_stack_batch_reset(reason)`（fail-open，栈路径可用
+`LLAMA_STACK_DIR` 覆盖，默认 `/Users/jinsongwang/APP/llama.cpp`），两个调用点：
+
+- **批界**：批跑互斥锁拿到之后、任务循环之前 —— 清掉**上一批**的累积；
+- **任务界**：每个任务开始前 —— 上一任务可能把引擎推到上限附近（实测 8–16h 顶满，
+  而单批可能跑十几小时 ⇒ 只在批界重置不够）。
+
+任务界调用同样走"闸脚本自判"：水位没到就零成本跳过。
+
 ## 3. 验收
 
 ```
@@ -102,6 +132,7 @@ bash test/run_tests.sh --ctx-case    → PASS 41（整套；修复前 socket 超
 manage.sh rotate-logs                → 272MB → live 0B + .1 50MB（引擎后续仍正常写同一 inode ✓）
 manage.sh cleanup-logs --dry-run     → 分层保护生效（证据子树与 rerun gate 输入未纳入）
 tools/reset-backend-cache.sh --yes   → 批界重置 4 项验收全过（denied=0 / KV 256 页）
+tools/batch-boundary-reset.sh        → 干净态跳过（未达阈值）/ 阈值强制 1% 时判 dirty（dry-run 不动手）
 ```
 
 服务现状：proxy 200 / backend 200 / `splash_ready=1` / `memory_pressure=normal` / `denied_reservations=0`。
