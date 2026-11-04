@@ -214,6 +214,7 @@ docs/
 | `memory-ledger-arbitration-20261029.md` | **内存账本仲裁（48GB 多模型共存纪律）**：常驻项实测占用表（35B 引擎 22GB / kapitsa 13.1GB / IDE 3–4GB）、互斥硬规则（引擎与 kapitsa 二选一、批期禁起第二模型服务器）、三层防线症状（代理 90% 全拒 → backend_oom／路由降级走云端／监控 swap 告警）、恢复流程与 4 例事故索引 |
 | `config-parameters-guide-20261017.md` | **配置参数指南**（自 AGENTS.md §11 拆出）：压缩 Profile / 本地云端 / 路由 / 队列 / 诊断 / 注入 / 自调优 / 跨会话记忆 九张推荐组合表（权威默认值仍= CONFIG_REGISTRY） |
 | `flint-kapitsa-evaluation-20261029.md` | **Flint 与 Kapitsa 引擎评估**：四形态同口径对比（质量门 62 条 + tok/s）、Flint 无草稿器的天花板判定、KFlash 本机仅 +11.5%、HF 端点/pull 卡死/量化格式兼容等踩坑清单与后续可选动作 |
+| `thinking-tune-27b-evaluation-20261105.md` | **27B 降思考微调评估**：ThinkingCap DWQ（Splash GDN 非有限 / Kapitsa 空输出，导出缺陷）与 Swift 1.5 INT4（compressed-tensors g128 不支持）双不采纳；附带官方 27B 在 Splash 1.5.0 基线（质量 95.2% / 36 tok/s）与模型准入清单（量化格式先验） |
 | `BENCHMARK.md` | 本地 LLM 性能测试报告与基线 |
 | `splash-model-capability-research-20261020.md` | **Splash 引擎与模型能力调研**：澄清「Inco 是否训练了更强模型」——`incoai` 12 仓库全量构成、DFlash2 是唯一训练产物、官方只有速度基准无能力基准、质量证据（perplexity 高于 llama.cpp 0.1–0.9%）、本机 27B vs 35B-A3B 双档实测、48GB「能力 vs 速度」两难选型表 |
 | `ane-ecosystem-survey-20261022.md` | **ANE 目标场景与应用生态调研**：设计哲学（固定 shape+高频+低功耗协处理器）、能力边界（decode/concat 不可行）、四层开源生态（Apple 官方 → WhisperKit 12M 下载级生产栈 → 逆向训练/驱动 → 社区 runtime）、社区三方共识（decode 上 ANE 是死路）、对本栈七条借鉴点（含 embedgemma2 迁 ANE 的可行性评估） |
