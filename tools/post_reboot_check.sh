@@ -94,7 +94,7 @@ if [[ -f "$AUDIT" ]]; then
     echo "$out" | sed 's/^/    /' | tail -12
     if [[ $rc -eq 0 ]]; then ok "capability_audit exit 0"; else bad "capability_audit exit $rc —— must-have ABSENT 时不得开批"; fi
 else
-    info "未找到 $AUDIT（对端仓），跳过"
+    info "未找到 ${AUDIT}（对端仓），跳过"
 fi
 
 echo "[8] 引擎关键指标"

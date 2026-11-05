@@ -57,7 +57,7 @@ pack_ready() {
 # 生产栈恢复（评估结束/异常都要走）
 restore_prod() {
     [[ "$KEEP_RUNNING" -eq 1 ]] && { warn "--keep-running：保持 clover 引擎，不切回"; return 0; }
-    info "恢复生产栈（$PROD_CONF）..."
+    info "恢复生产栈（${PROD_CONF}）..."
     ./manage.sh switch "$PROD_CONF" >/dev/null 2>&1 || true
     ./manage.sh stop-backend >/dev/null 2>&1 || true
     ./manage.sh start-backend >/dev/null 2>&1 || true
@@ -76,7 +76,7 @@ trap restore_prod EXIT
 
 # ---------- 等权重 ----------
 if [[ "$WAIT_PACK" -eq 1 ]]; then
-    info "等待权重落地（$PACK_DIR）..."
+    info "等待权重落地（${PACK_DIR}）..."
     while ! pack_ready "$PACK_DIR"; do
         sz="$(du -sh "$PACK_DIR" 2>/dev/null | cut -f1)"
         info "  尚不齐（当前 ${sz:-0}）… 60s 后再看"
@@ -86,7 +86,7 @@ if [[ "$WAIT_PACK" -eq 1 ]]; then
 fi
 
 if ! pack_ready "$PACK_DIR"; then
-    err "权重不齐：$PACK_DIR（需要 4 个 >100MB 的 model-*.safetensors）"
+    err "权重不齐：${PACK_DIR}（需要 4 个 >100MB 的 model-*.safetensors）"
     err "下载：HF_ENDPOINT=https://hf-mirror.com huggingface-cli download \\"
     err "        kapitsaprime/Clover-35B-A3B-Preview-MLX-4bit --local-dir $PACK_DIR"
     exit 1
@@ -145,10 +145,10 @@ except Exception as e:
 PY
 
 # ---------- 门 ② 质量门 v3 ----------
-info "门② 质量门 v3（62 金标 / 7 类，直连 $BASE）"
+info "门② 质量门 v3（62 金标 / 7 类，直连 ${BASE}）"
 python3 tools/knowledge_gate_9b.py --base "$BASE" --model "$MODEL" 2>&1 | tail -18
 gate2_rc=$?
-if [[ "$gate2_rc" -eq 0 ]]; then ok "门② 通过（overall≥0.75 且 unanswerable=1.0）"; else warn "门② 未通过（exit $gate2_rc）——详见 logs/knowledge_gate/"; fi
+if [[ "$gate2_rc" -eq 0 ]]; then ok "门② 通过（overall≥0.75 且 unanswerable=1.0）"; else warn "门② 未通过（exit ${gate2_rc}）——详见 logs/knowledge_gate/"; fi
 
 # ---------- 门 ③ 思考分布探针 ----------
 info "门③ 思考分布探针（4096 预算 → content/reasoning 字符分布）"

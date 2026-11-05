@@ -53,7 +53,7 @@ say() { echo "[batch-reset][$(date "+%H:%M:%S")] $*"; }
 
 # 1) 总开关
 if [[ "$BATCH_RESET_ENABLED" != "1" ]]; then
-    say "跳过（BATCH_RESET_ENABLED=$BATCH_RESET_ENABLED）"
+    say "跳过（BATCH_RESET_ENABLED=${BATCH_RESET_ENABLED}）"
     exit 0
 fi
 
@@ -104,11 +104,11 @@ fi
 if [[ -n "${mem_cur:-}" && -n "${mem_limit:-}" && "${mem_limit:-0}" -gt 0 ]]; then
     pct=$(( mem_cur * 100 / mem_limit ))
     if (( pct >= BATCH_RESET_THRESHOLD_PCT )); then
-        dirty=1; reason="${reason:+$reason；}Metal 占用 ${pct}% ≥ ${BATCH_RESET_THRESHOLD_PCT}%"
+        dirty=1; reason="${reason:+${reason}；}Metal 占用 ${pct}% ≥ ${BATCH_RESET_THRESHOLD_PCT}%"
     fi
 fi
 if [[ -n "${denied:-}" ]] && (( ${denied:-0} > 0 )); then
-    dirty=1; reason="${reason:+$reason；}内存分配拒绝 ${denied} 次"
+    dirty=1; reason="${reason:+${reason}；}内存分配拒绝 ${denied} 次"
 fi
 
 if (( dirty == 0 )); then

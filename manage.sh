@@ -1153,7 +1153,7 @@ _autostart_aux_engines() {
     for name in $list; do
         info "自动启动辅助引擎: ${CYAN}$name${NC}"
         cmd_start_aux "$name" \
-            || warn "辅助引擎 $name 自动启动失败（不影响主服务；稍后可: ./manage.sh start-aux $name）"
+            || warn "辅助引擎 ${name} 自动启动失败（不影响主服务；稍后可: ./manage.sh start-aux ${name}）"
     done
 }
 

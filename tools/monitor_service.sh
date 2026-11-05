@@ -467,9 +467,9 @@ PY
         _do=$(echo "$_dec" | python3 -c "import json,sys;print(json.loads(sys.argv[1])['do_restart'])" 2>/dev/null || echo False)
         _why=$(echo "$_dec" | python3 -c "import json,sys;print(json.loads(sys.argv[1])['reason'])" 2>/dev/null || echo "")
         if [[ "$_do" == "True" ]]; then
-            warn "触发自动重启（$_why）"
+            warn "触发自动重启（${_why}）"
             if ./manage.sh restart >> "$LOGFILE" 2>&1; then
-                info "自动重启完成（$_why）"
+                info "自动重启完成（${_why}）"
                 _rs="$(python3 - "$RESTART_STATE" <<'PY'
 import json, os, sys, time
 p = sys.argv[1]
@@ -486,7 +486,7 @@ os.replace(tmp, p)
 PY
 )" 2>/dev/null
             else
-                warn "自动重启失败，计入退避（$_why）"
+                warn "自动重启失败，计入退避（${_why}）"
                 python3 - "$RESTART_STATE" <<'PY'
 import json, os, sys, time
 p = sys.argv[1]
@@ -503,7 +503,7 @@ os.replace(tmp, p)
 PY
             fi
         elif [[ -n "$_why" ]]; then
-            info "跳过自动重启（$_why）"
+            info "跳过自动重启（${_why}）"
         fi
     fi
 }
