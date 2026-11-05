@@ -64,3 +64,25 @@
 - **结论**：oMLX 调优天花板 ≈24–26 tok/s，**低于 Splash 36.0**；社区 76.2 在本机不可复现。oMLX 路线彻底否掉，配置已回滚（备份 `~/.omlx/model_settings.json.bak-*`）。
 
 **27B 本地部署最终结论**：Splash 1.5.0 + `mlx-community/Qwen3.8-27B-4bit`（int8 KV、ANE 默认、30G 上限、256K ctx、persistent-cache 16G/512M、idle 120m）——36 tok/s / prefill 528–800 / 质量门 95.2%；定位质量档，日常 agent 仍用 35B-MoE（131–170 tok/s）。
+
+## 七、社区 76.2 tok/s 配置复现尝试（2026-11-06）
+
+社区数字出处：Reddit r/LocalLLM《Qwen3.8-27B local inference on an M5 Pro (64 GB)》（2 天前）——
+`Splash 1.5.0 | Jundot oQ4e + DFlash2 | ctx 88,535 | prefill 225.51s (392.6 tok/s) | decode 76.2 tok/s | output 2,048`。
+
+按同一组合在本机（M5 Pro **48GB / 16 核**）复跑：
+
+| 项 | 社区（64GB） | 本机（48GB/16 核） |
+|---|---|---|
+| 引擎/权重/草稿 | Splash 1.5.0 + oQ4e + DFlash2 | 同（权重 16GB + 草稿 3.85GB 均为本地资产） |
+| decode | **76.2 tok/s** | **29.7 / 32.3 / 33.9**（256/512/1024 tok） |
+| 草稿接受率 | 未公布 | **24.1%**（drafted 4368 / accepted 1053） |
+| prefill | 392.6 tok/s | **530 tok/s**（9.4K prompt；优于社区口径） |
+
+结论：
+1. 草稿确实生效（计数可证），但 24.1% 接受率使投机增益≈0（无草稿同权重 33.1，接草稿 33.9）；
+2. **prefill 反而优于社区**（530 vs 392.6）→ 差异不在 prefill 口径/机器降频；
+3. decode 差 2.2× 无法用「48GB vs 64GB / 16 核 vs 20 核」完全解释，社区数字疑含更优 kernel 版本或测量口径差异（如 token 计数含草稿接受批量）；
+4. **本机 27B 上限维持 Splash + mlx-community 4bit = 36.0 tok/s / prefill 528-800 / 质量门 95.2%**；oQ4e 与 oMLX 路线均无优势。
+
+配置/产物：oQ4e 16GB 与 DFlash2 3.85GB 保留在盘备查；生产已恢复（splash 1.5.0 + 35B OptiQ）。
