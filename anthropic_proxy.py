@@ -528,6 +528,22 @@ def _anthropic_input_total(usage):
         "cache_creation_input_tokens")
 
 
+def _cache_usage_fields(prompt_n, cached_n):
+    """L-129/P2(2026-11-05): 本地缓存分量 → Anthropic usage 字段。
+
+    Anthropic 语义: input_tokens = 未命中部分, cache_read_input_tokens = 命中
+    部分（两者之和=总 prompt）。任一非法/缺失返回空 dict（保持旧形态）。
+    `cache_creation_input_tokens` 本地无对应语义，恒 0。
+    """
+    if (not isinstance(prompt_n, int) or isinstance(prompt_n, bool)
+            or not isinstance(cached_n, int) or isinstance(cached_n, bool)
+            or prompt_n < 0 or cached_n < 0):
+        return {}
+    return {"input_tokens": max(prompt_n - cached_n, 0),
+            "cache_read_input_tokens": min(cached_n, prompt_n),
+            "cache_creation_input_tokens": 0}
+
+
 def _parse_anthropic_sse_usage(raw, acc):
     """DEF-309/EXP-3: 从 anthropic SSE 数据行提取 usage 到 acc(就地更新)。
 
@@ -1749,6 +1765,9 @@ class Handler(BaseHTTPRequestHandler):
         tool_calls_buffer = {}
         input_tokens = 0
         output_tokens = 0
+        # L-129/P2: 后端 usage 的缓存分量（flag 开启时在 message_delta 上报）
+        _cache_n = None
+        _prompt_n = None
         text_block_started = False
         # 2026-10-21: thinking 块（PROXY_EMIT_THINKING_BLOCKS，默认开）。
         # 块索引动态分配，保持 Anthropic 要求的从 0 连续递增：
@@ -1962,17 +1981,21 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         import diagnostics
                         if diagnostics.probe_timings(timings):
-                            diagnostics.set_prompt_tokens(
-                                processed_n=timings.get("prompt_n"),
-                                prompt_eval_ms=timings.get("prompt_ms"),
-                                gen_ms=timings.get("predicted_ms"),
-                                generation_n=timings.get("predicted_n"))
+                            # L-129: prompt_n 是总 prompt，processed=prompt_n−cache_n
+                            diagnostics.set_prompt_tokens_from_timings(timings)
                     except Exception as _e:
                         _warn_diag("stream_timings", _e)
             usage = chunk.get("usage")
             if usage:
                 input_tokens = usage.get("prompt_tokens", input_tokens)
                 output_tokens = usage.get("completion_tokens", output_tokens)
+                # L-129/P2: 缓存分量留待 message_delta（flag 门控上报 CLI）
+                _u_cached = (usage.get("prompt_tokens_details") or {}).get(
+                    "cached_tokens")
+                if isinstance(_u_cached, int) and not isinstance(_u_cached, bool):
+                    _cache_n = _u_cached
+                if isinstance(usage.get("prompt_tokens"), int):
+                    _prompt_n = usage.get("prompt_tokens")
                 # 验收门禁 1: cached_tokens 回填引擎会话(流式路径; 需要
                 # FormatConverter 的 stream_options.include_usage 使后端发本块)
                 if _ctx_engine_on():
@@ -2320,10 +2343,16 @@ class Handler(BaseHTTPRequestHandler):
             stop_reason = "max_tokens"
 
         # Send message_delta with usage (required by Anthropic SDK)
+        # L-129/P2(2026-11-05): flag 开启时补缓存分量——input_tokens 改为
+        # 未命中部分 + cache_read_input_tokens 命中部分（和为总 prompt）。
+        # 默认关：开启会改变 CLI 的 costUSD（cache read 按 0.1× 计价）。
+        _usage_event = {"output_tokens": output_tokens}
+        if getattr(_ps, "PROXY_REPORT_CACHE_USAGE", False):
+            _usage_event.update(_cache_usage_fields(_prompt_n, _cache_n))
         event = {
             "type": "message_delta",
             "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-            "usage": {"output_tokens": output_tokens}
+            "usage": _usage_event
         }
         try:
             self.wfile.write(f"event: message_delta\ndata: {json.dumps(event)}\n\n".encode("utf-8"))
@@ -2554,11 +2583,8 @@ class Handler(BaseHTTPRequestHandler):
                                 import diagnostics
                                 _t = chunk.get("timings")
                                 if diagnostics.probe_timings(_t):
-                                    diagnostics.set_prompt_tokens(
-                                        processed_n=_t.get("prompt_n"),
-                                        prompt_eval_ms=_t.get("prompt_ms"),
-                                        gen_ms=_t.get("predicted_ms"),
-                                        generation_n=_t.get("predicted_n"))
+                                    # L-129: prompt_n 是总 prompt，processed=prompt_n−cache_n
+                                    diagnostics.set_prompt_tokens_from_timings(_t)
                                 _u = chunk.get("usage")
                                 if _u:
                                     # L-72 口径修正: cached_tokens(命中量)

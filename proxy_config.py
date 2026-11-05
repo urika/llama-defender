@@ -878,6 +878,14 @@ CONFIG_REGISTRY = {
         "doc": "Emit the ': x-proxy-diag {...}' SSE comment line at stream tail (R13 "
                "streaming channel). Comment lines are ignored by all SSE parsers per spec.",
     },
+    "PROXY_REPORT_CACHE_USAGE": {
+        "defaults": {"all": "false"},
+        "type": "bool", "scope": "reloadable",
+        "doc": "L-129/P2: report local prefix-cache hits to the CLI in "
+               "message_delta.usage (input_tokens=uncached + cache_read_input_tokens). "
+               "Off by default: enabling changes the CLI costUSD basis (cache reads "
+               "priced at 0.1x) and breaks cost comparability with historical runs.",
+    },
     "PROXY_DIAG_SESSION_TTL_MIN": {
         "defaults": {"all": "180"},
         "type": "int", "scope": "reloadable",

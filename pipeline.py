@@ -5098,20 +5098,18 @@ class BackendDispatcher(PipelineStage):
                     # DEF-309/EXP-3: 云端非流式也累计日成本(此前仅 anthropic 路径)
                     if getattr(ctx, '_route_target', 'local') == 'cloud':
                         self._accumulate_daily_cost(ctx)
-                    # R13/R16 (非流式): timings.prompt_n = 实算 prefill 数(缓存
-                    # 未命中部分);无 timings 的后端字段保持缺省(P1 不发假值)。
+                    # R13/R16 (非流式): L-129——timings.prompt_n 是总 prompt
+                    # （含缓存命中），processed=prompt_n−cache_n；无 timings
+                    # 的后端字段保持缺省(P1 不发假值)。
                     if _ps.PROXY_DIAG_ENABLED:
                         try:
                             import diagnostics as _diag
                             _t = openai_resp.get("timings")
                             if _diag.probe_timings(_t):
-                                _diag.set_prompt_tokens(
-                                    processed_n=_t.get("prompt_n"),
-                                    prompt_eval_ms=_t.get("prompt_ms"),
-                                    gen_ms=_t.get("predicted_ms"),
-                                    generation_n=_t.get("predicted_n"),
-                                    sent_n=usage.get("prompt_tokens"),
-                                )
+                                _diag.set_prompt_tokens_from_timings(_t)
+                                if isinstance(usage.get("prompt_tokens"), (int, float)):
+                                    _diag.set_prompt_tokens(
+                                        sent_n=usage.get("prompt_tokens"))
                             else:
                                 _diag.set_prompt_tokens(
                                     sent_n=usage.get("prompt_tokens"),

@@ -131,6 +131,58 @@ class TestPerRequestAccumulation(unittest.TestCase):
         self.assertEqual(_ps._diag_ctx.gen_ms, 45.6)
         self.assertEqual(_ps._diag_ctx.generation_tokens, 20)  # token 数可刷新
 
+    def test_timings_with_cache_n_subtracts_cached(self):
+        """L-129: Splash 的 prompt_n 是总 prompt，cache_n 是命中量。"""
+        saved = _ps.PROXY_BACKEND_NAME
+        _ps.PROXY_BACKEND_NAME = "splash"
+        try:
+            diag.set_prompt_tokens_from_timings({
+                "prompt_n": 4014, "cache_n": 4000, "predicted_n": 8,
+                "prompt_ms": 43.6, "predicted_ms": 56.5})
+            self.assertEqual(_ps._diag_ctx.prompt_processed_tokens, 14)
+            self.assertEqual(_ps._diag_ctx.prompt_sent_tokens, 4014)
+            self.assertEqual(diag.compute_hit_ratio(
+                _ps._diag_ctx.prompt_processed_tokens,
+                _ps._diag_ctx.prompt_sent_tokens), 0.9965)
+        finally:
+            _ps.PROXY_BACKEND_NAME = saved
+
+    def test_timings_rapid_mlx_does_not_subtract(self):
+        """L-129: rapid-mlx 的 prompt_n 已是实算 prefill，不得再减 cache_n。"""
+        saved = _ps.PROXY_BACKEND_NAME
+        _ps.PROXY_BACKEND_NAME = "rapid-mlx"
+        try:
+            diag.set_prompt_tokens_from_timings(
+                {"prompt_n": 90000, "cache_n": 81234})
+            self.assertEqual(_ps._diag_ctx.prompt_processed_tokens, 90000)
+        finally:
+            _ps.PROXY_BACKEND_NAME = saved
+
+    def test_timings_without_cache_n_keeps_prompt_n(self):
+        """旧后端无 cache_n：保持原语义，命中率留给 usage 修正。"""
+        diag.set_prompt_tokens_from_timings({"prompt_n": 4014, "predicted_n": 8})
+        self.assertEqual(_ps._diag_ctx.prompt_processed_tokens, 4014)
+
+    def test_usage_overrides_timings_processed_when_cached(self):
+        """L-129: Splash 下 usage 的 cached 分量覆盖 timings 粗值。"""
+        saved = _ps.PROXY_BACKEND_NAME
+        _ps.PROXY_BACKEND_NAME = "splash"
+        try:
+            diag.set_prompt_tokens_from_timings({"prompt_n": 4014})
+            self.assertEqual(_ps._diag_ctx.prompt_processed_tokens, 4014)
+            diag.set_prompt_tokens_from_usage({
+                "prompt_tokens": 4014, "completion_tokens": 8,
+                "prompt_tokens_details": {"cached_tokens": 4000}})
+            self.assertEqual(_ps._diag_ctx.prompt_processed_tokens, 14)
+            self.assertEqual(_ps._diag_ctx.prompt_sent_tokens, 4014)
+        finally:
+            _ps.PROXY_BACKEND_NAME = saved
+
+    def test_usage_without_cached_does_not_override(self):
+        diag.set_prompt_tokens(processed_n=100)
+        diag.set_prompt_tokens_from_usage({"prompt_tokens": 4014})
+        self.assertEqual(_ps._diag_ctx.prompt_processed_tokens, 100)
+
     def test_timings_probe_once(self):
         with diag._timings_probe_lock:
             saved = dict(diag._timings_state)

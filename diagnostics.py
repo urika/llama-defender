@@ -244,14 +244,15 @@ def warn_suppressed(site, exc):
 
 
 def set_prompt_tokens(processed_n=None, sent_n=None, generation_n=None,
-                      prompt_eval_ms=None, gen_ms=None):
+                      prompt_eval_ms=None, gen_ms=None, force_processed=False):
     """流式/非流式响应路径回填 token 事实(值存在才写)。
 
     注意: 同一请求会多次调用(先 timings 后 usage),None 参数不得覆盖
     已写入的值——否则 usage 回填会把 timings 阶段的 gen_ms 清掉。
-    L-72: processed_n 为**fill-if-missing**（timings.prompt_n 是 rapid-mlx
-    世代的首选源先到先写; Splash 世代无 timings ⇒ usage 作第二来源补位。
-    后到者不覆盖先到者——两源语义不同, 覆盖即污染）。
+    L-72: processed_n 默认**fill-if-missing**（timings 先到先写; usage 补位）。
+    L-129(2026-11-05): timings.cache_n 在场时 processed=prompt_n−cache_n；
+    `force_processed=True` 允许 usage 的精确分量覆盖 timings 的粗值（旧后端
+    无 cache_n 时 timings 把总 prompt 当 processed，会把命中率压成 0）。
 
     ⚠ processed_n 的语义恒为"实算 prefill 数"。usage 来源**不可直传**
     cached_tokens（那是命中量）——必须先换算, 走
@@ -260,7 +261,7 @@ def set_prompt_tokens(processed_n=None, sent_n=None, generation_n=None,
     if not _ps.PROXY_DIAG_ENABLED:
         return
     ctx = _ps._diag_ctx
-    if (getattr(ctx, "prompt_processed_tokens", None) is None
+    if ((force_processed or getattr(ctx, "prompt_processed_tokens", None) is None)
             and isinstance(processed_n, (int, float)) and processed_n >= 0):
         ctx.prompt_processed_tokens = int(processed_n)
         if isinstance(prompt_eval_ms, (int, float)):
@@ -271,6 +272,47 @@ def set_prompt_tokens(processed_n=None, sent_n=None, generation_n=None,
         ctx.generation_tokens = int(generation_n)
         if isinstance(gen_ms, (int, float)):
             ctx.gen_ms = gen_ms
+
+
+def _backend_is_splash():
+    """Splash 世代: timings.prompt_n 是总 prompt（含 cache_n）。
+
+    rapid-mlx 两族: prompt_n 本身即实算 prefill，不得再减 cache_n（L-72
+    既有契约）。无法判定（unknown/空）时按 rapid-mlx 旧语义处理——不改变
+    既有行为，等 usage 的 cached 分量在 Splash 判定下修正。
+    """
+    return "splash" in (getattr(_ps, "PROXY_BACKEND_NAME", "") or "").lower()
+
+
+def set_prompt_tokens_from_timings(timings):
+    """后端 timings → token 事实（L-129，2026-11-05）。
+
+    Splash 的 `prompt_n` 是**总 prompt**（含缓存命中），`cache_n` 是命中量；
+    实算 prefill = prompt_n − cache_n。旧实现直接把 prompt_n 当 processed
+    ⇒ hit_ratio = 1 − prompt_n/prompt_tokens ≡ 0（b3 实证：1274/1276 条
+    记录 processed==sent）。rapid-mlx 的 prompt_n 已是实算 prefill，保持原
+    语义（不减 cache_n）。无 cache_n 的旧 Splash 等 usage 的 cached_tokens
+    到场后由 set_prompt_tokens_from_usage(force) 修正。
+    """
+    if not isinstance(timings, dict):
+        return
+    pn = timings.get("prompt_n")
+    cn = timings.get("cache_n")
+    _splash = _backend_is_splash()
+    _has_cache = (isinstance(cn, (int, float)) and not isinstance(cn, bool)
+                  and cn >= 0)
+    processed = None
+    if isinstance(pn, (int, float)) and not isinstance(pn, bool) and pn >= 0:
+        if _splash and _has_cache:
+            processed = max(int(pn) - int(cn), 0)
+        else:
+            processed = int(pn)
+    set_prompt_tokens(processed_n=processed,
+                      sent_n=pn,
+                      generation_n=timings.get("predicted_n"),
+                      prompt_eval_ms=timings.get("prompt_ms"),
+                      gen_ms=timings.get("predicted_ms"),
+                      force_processed=(_splash and _has_cache))
 
 
 def _usage_cached_n(usage):
@@ -300,7 +342,9 @@ def set_prompt_tokens_from_usage(usage):
     另一佐证: message_converter.py:891 把同一字段映射为 Anthropic
     cache_read_input_tokens(读缓存=未实算), 两处语义必须一致。
 
-    fill-if-missing 语义不变: timings.prompt_n 先到则不覆盖。
+    L-129(2026-11-05): cached_tokens 在场时 processed 走 `force_processed`
+    ——usage 的精确分量覆盖 timings 的粗值（旧后端无 cache_n 时 timings
+    把总 prompt 当 processed，命中率会被压成 0）。
     cached_tokens 缺失时不伪造 processed——宁可 hit_ratio 断链, 不可填错口径。
     """
     if not _ps.PROXY_DIAG_ENABLED or not isinstance(usage, dict):
@@ -313,7 +357,11 @@ def set_prompt_tokens_from_usage(usage):
         processed = max(int(sent) - cached, 0)
     set_prompt_tokens(processed_n=processed,
                       sent_n=sent,
-                      generation_n=usage.get("completion_tokens"))
+                      generation_n=usage.get("completion_tokens"),
+                      # L-129: 仅 Splash 允许 usage 的精确分量覆盖 timings 粗值；
+                      # rapid-mlx 的 timings.prompt_n 已是实算 prefill（L-72 契约）。
+                      force_processed=(cached is not None
+                                       and _backend_is_splash()))
 
 
 def build_diag_payload():

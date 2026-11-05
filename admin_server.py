@@ -3274,6 +3274,9 @@ def _build_session_metrics_json(session_key, records):
         "hit_ratio": r.get("hit_ratio"),
         "ttft_ms": r.get("ttft_ms"),
         "duration_ms": r.get("duration_ms"),
+        # L-129(2026-11-05): 逐轮 sent/processed 一并暴露——消费侧（run_agent）
+        # 用 cached = sent − processed 聚合会话命中量；旧记录该字段缺失为 None。
+        "prompt_sent_tokens": r.get("prompt_sent_tokens"),
         "prompt_processed_tokens": r.get("prompt_processed_tokens"),
         "is_epoch_turn": r.get("is_epoch_turn"),
         "feedback_injected": r.get("feedback_injected"),

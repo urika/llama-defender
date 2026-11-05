@@ -528,6 +528,12 @@ PROXY_DIAG_ENABLED = os.environ.get(
     "PROXY_DIAG_ENABLED", get_default("PROXY_DIAG_ENABLED")).lower() in ("1", "true", "yes")
 PROXY_DIAG_SSE_TAIL = os.environ.get(
     "PROXY_DIAG_SSE_TAIL", get_default("PROXY_DIAG_SSE_TAIL")).lower() in ("1", "true", "yes")
+# L-129/P2(2026-11-05): 是否把本地缓存命中上报给 CLI（message_delta.usage 增
+# input_tokens(未命中)+cache_read_input_tokens）。默认关——开启会改变 CLI 的
+# costUSD 口径（cache read 按 0.1× 计价），与历史批次成本不可比。
+PROXY_REPORT_CACHE_USAGE = os.environ.get(
+    "PROXY_REPORT_CACHE_USAGE",
+    get_default("PROXY_REPORT_CACHE_USAGE")).lower() in ("1", "true", "yes")
 PROXY_DIAG_SESSION_TTL_MIN = int(os.environ.get(
     "PROXY_DIAG_SESSION_TTL_MIN", get_default("PROXY_DIAG_SESSION_TTL_MIN")))
 PROXY_DIAG_SESSION_MAX = int(os.environ.get(
@@ -1441,6 +1447,8 @@ _RELOAD_SPEC = [
     ("PROXY_DIAG_SSE_TAIL", "PROXY_DIAG_SSE_TAIL", "bool", "true", "true"),
     ("PROXY_DIAG_SESSION_TTL_MIN", "PROXY_DIAG_SESSION_TTL_MIN", "int", "180", "180"),
     ("PROXY_DIAG_SESSION_MAX", "PROXY_DIAG_SESSION_MAX", "int", "64", "64"),
+    # L-129/P2(2026-11-05): 本地 cache 命中上报 CLI（默认关；reloadable）
+    ("PROXY_REPORT_CACHE_USAGE", "PROXY_REPORT_CACHE_USAGE", "bool", "false", "false"),
     ("PROXY_DIAG_ARCHIVE_ENABLED", "PROXY_DIAG_ARCHIVE_ENABLED", "bool", "true", "true"),
     ("PROXY_DIAG_ARCHIVE_MAX_MB", "PROXY_DIAG_ARCHIVE_MAX_MB", "int", "200", "200"),
     ("PROXY_DIAG_LEDGER_ENABLED", "PROXY_DIAG_LEDGER_ENABLED", "bool", "true", "true"),

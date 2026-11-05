@@ -138,5 +138,30 @@ class TestL56UsageKeyAttribution(unittest.TestCase):
         self.assertEqual(self._engine.records, [])
 
 
+class TestCacheUsageFields(unittest.TestCase):
+    """L-129/P2: message_delta 的本地缓存分量映射（flag 门控的纯函数）。"""
+
+    def test_split(self):
+        self.assertEqual(anthropic_proxy._cache_usage_fields(4014, 4000),
+                         {"input_tokens": 14, "cache_read_input_tokens": 4000,
+                          "cache_creation_input_tokens": 0})
+
+    def test_full_hit(self):
+        self.assertEqual(anthropic_proxy._cache_usage_fields(1000, 1000)["input_tokens"], 0)
+
+    def test_missing_or_invalid(self):
+        self.assertEqual(anthropic_proxy._cache_usage_fields(None, 10), {})
+        self.assertEqual(anthropic_proxy._cache_usage_fields(10, None), {})
+        self.assertEqual(anthropic_proxy._cache_usage_fields(-1, 5), {})
+        self.assertEqual(anthropic_proxy._cache_usage_fields(10, -5), {})
+        self.assertEqual(anthropic_proxy._cache_usage_fields(True, 1), {})
+
+    def test_cached_clamped(self):
+        # cached > prompt 的异常数据不得让 input 为负
+        self.assertEqual(anthropic_proxy._cache_usage_fields(10, 20),
+                         {"input_tokens": 0, "cache_read_input_tokens": 10,
+                          "cache_creation_input_tokens": 0})
+
+
 if __name__ == "__main__":
     unittest.main()
