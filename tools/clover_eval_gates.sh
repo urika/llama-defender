@@ -100,6 +100,15 @@ if ! kapitsa pull "$MODEL" --from "$PACK_DIR" 2>&1 | tail -5; then
 fi
 
 # ---------- 切引擎 ----------
+# 批跑保护：批跑在跑时切引擎 = 打断在途请求 ⇒ 等待批跑结束（可 --no-wait-batch 关闭）
+if [[ "${NO_WAIT_BATCH:-0}" != "1" ]]; then
+    while pgrep -f "exp _exec|run_agent.py" >/dev/null 2>&1; do
+        info "检测到批跑在跑（exp _exec / run_agent.py）—— 等它结束再切引擎..."
+        sleep 60
+    done
+    ok "无批跑在跑，可以切引擎"
+fi
+
 info "切到 $CLOVER_CONF 并启动（会停掉生产 splash 引擎，二者互斥）..."
 ./manage.sh switch "$CLOVER_CONF" >/dev/null 2>&1
 ./manage.sh stop-backend >/dev/null 2>&1
