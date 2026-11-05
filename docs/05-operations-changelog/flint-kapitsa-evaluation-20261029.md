@@ -310,3 +310,22 @@ curl -sI --max-time 10 "https://huggingface.co/RecursiveSI/flint-int4/resolve/ma
 - **DFlash2 草稿未被拾取**：已下载 `incoai/Flint-DFlash2`（768MB bf16 safetensors，DFlash2DraftModel，block_size=8，target_layers[5,15,26,36,46]），但启动日志无任何 draft 相关行（`--draft-model` 本地目录形式静默跳过）
 - 无草稿 decode **73.5（256 tok）/ 115.9（512 tok）tok/s** < 生产 optiq 131–170 → **无收益，维持不采纳**；Flint 留作能力档备件
 - 交叉参照：同批 27B 降思考微调（ThinkingCap DWQ / Swift 1.5）评估见 `thinking-tune-27b-evaluation-20261105.md`
+
+## 七、Flint@Splash 1.5.0 草稿接线实测（2026-11-06）——订正「Flint 无草稿器」
+
+**订正**：§二 的「Flint 无任何草稿器」来自 Kapitsa 文档（其运行时确无 Flint 草稿）。Splash 1.5.0 的家族表 `install/families.py` 明确为 Flint 声明了官方草稿仓 **`incoai/Flint-DFlash2`**（BF16 safetensors，805MB，block_size 8，target_layer_ids [5,15,26,36,46]）。
+
+**接线要求（实测踩坑）**：
+- 本地模型（`--model-dir`）配草稿时，`--draft-model` **必须是本地草稿目录**；给 HF 仓名会被拒（`--draft-model must be a local DFlash2 draft directory with --model-dir`）
+- 不传草稿时本地准备**直接失败**：`cannot resolve incoai/Flint-DFlash2: no draft was given, and preparing local files asks no Hub` —— Flint 家族在本地路径下**强制要求草稿**
+- 传本地目录后草稿**确实生效**：`splash_drafted_tokens_total 1240 / accepted 401`，**接受率 32.3%**
+
+**实测（Splash 1.5.0，64K ctx，GGUF UD-Q4_K_XL + DFlash2 草稿）**：
+
+| 输出长度 | decode |
+|---|---|
+| 256 tok | 78.9 tok/s |
+| 512 tok | 79.8 tok/s |
+| 1024 tok | 79.1 tok/s |
+
+**判读**：草稿虽通，但 32.3% 的低接受率使 Splash 路线只有 ~79 tok/s，**低于 Kapitsa + MTP/KFlash 的 147-150 tok/s**，更低于现产 optiq 35B 的 131-170。Flint 仍**不采纳为生产**；若未来重启 Flint 评估，最快路径仍是 Kapitsa（MTP head + KFlash），Splash 仅作备选。另：模型 API id 在本机为 `unsloth/flint-GGUF`（用 `--model` 值，不是别名），冒烟时勿用 `flint`。
