@@ -6,6 +6,8 @@
 #   1. --unit  (<1s, no infrastructure)
 #   2. --ctx-case 快速档 (影子代理 :4100 + mock :8100, 不触生产栈; ~10s, **批期照跑**)
 #   3. --promptfoo fast mode (only if proxy is already running; ~40s, core 5 tests)
+#   +. shell var lint (tools/lint_shell_cjk_vars.py, ~0.1s)：$VAR 紧跟中文标点会被 bash
+#      吞进变量名 ⇒ set -u 下脚本当场中止（2026-11-05 三次复发，见脚本内注释）
 #
 # Why conditional promptfoo:
 #   - pre-commit must stay fast when no model backend is running
@@ -110,6 +112,28 @@ fi
 
 echo ""
 echo "✅ pre-commit: refactoring regression checks passed."
+
+# ------------------------------------------------------------
+# Shell variable-name lint (2026-11-05)
+# ------------------------------------------------------------
+# bash 会把紧跟 $VAR 之后的**多字节字符**一并吞进变量名：
+#     set -u; x=1; echo "（$x）"   → bash: x?: unbound variable ⇒ 脚本当场中止
+# 中文标点（全角 ）；）紧跟变量名就是这个形态。2026-11-05 一天内三次复发：
+#   tools/reset-backend-cache.sh（重置脚本中止）、
+#   tools/batch-boundary-reset.sh（批界重置闸在"决定要重置"那一刻中止 ⇒ 自动重置形同虚设）、
+#   tools/monitor_service.sh（监控在"触发自动重启"之前就被 set -e 打死 ⇒ 自动重启路径是坏的）。
+# 门语义: exit 0=无隐患 / 1=有隐患（阻断提交）。纯静态检查，~0.1s。
+echo ""
+echo "pre-commit: linting shell scripts for \$VAR+CJK-punctuation variable-name hazards..."
+if ! python3 "$REPO_ROOT/tools/lint_shell_cjk_vars.py"; then
+  echo "" >&2
+  echo "❌ pre-commit: shell 脚本存在 \$VAR 紧跟非 ASCII 字符的隐患（bash 会吞进变量名）。" >&2
+  echo "  • 修法: 改写成 \${VAR}（花括号封住变量名）" >&2
+  echo "  • 或: SKIP_TESTS=1 git commit -m '...'" >&2
+  exit 1
+fi
+echo ""
+echo "✅ pre-commit: shell var lint passed."
 
 # ------------------------------------------------------------
 # ctx-case single-step gate (L-38② A1-A3, 2026-10-13)
