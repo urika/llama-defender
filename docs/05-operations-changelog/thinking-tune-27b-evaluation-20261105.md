@@ -47,3 +47,20 @@
 - **结论**：**oMLX 路线否掉**。同权重下 Splash 36.0 vs oMLX 26.1；社区 76.2 未能复现（推测为 64GB 机/不同测量口径）。27B 本地最优解维持 **Splash 1.5.0 + mlx-community 4bit**（36 tok/s / prefill 528-800 / 门 95.2%）。
 
 产物：`~/models/qwen38-27b-oq4e-mtp`（16GB，可清理）；`/tmp/opencode/omlx-venv`（可清理）。
+
+## 六、oMLX 调优实测（2026-11-06）
+
+在 §五 基础上做一轮定向调优，验证「加深 MTP + ANE prefill + 4-bit KV」能否突破 26.1 tok/s。
+
+| 调优项 | 设置 | 生效证据 |
+|---|---|---|
+| MTP 深度 | `mtp_fixed_depth=3` | `depth[d1=104/158, d2=52/104, d3=27/52]`，accept 58.3–70.1%，tok/cycle **2.17**（512tok）/ **2.72**（8K prompt），未调时 2.06 |
+| ANE prefill | `qwen35_ane_prefill_enabled=true` | 8K prompt prefill ~4–5s |
+| KV 量化 | `turboquant_kv_enabled=true` | 15/64 层转 4-bit KV |
+
+- **实测 decode：23.7（512 tok）/ 23.8（1024 tok）tok/s**；8K prompt + 128 tok = 14.2 tok/s。（首跑 3.7 为 JIT 冷启，不计。）
+- **调优后反而低于未调优的 26.1**：turboquant 转换与 ANE 路径在 backbone 上引入额外开销，而 MTP 加深只把 tok/cycle 从 2.06 提到 2.17——**backbone 周期率才是瓶颈**。
+- **瓶颈定量**：单轮 backbone=13.9s / 总 14.4s，MTP 开销仅 86ms → 再加深 MTP 收益必然趋零。
+- **结论**：oMLX 调优天花板 ≈24–26 tok/s，**低于 Splash 36.0**；社区 76.2 在本机不可复现。oMLX 路线彻底否掉，配置已回滚（备份 `~/.omlx/model_settings.json.bak-*`）。
+
+**27B 本地部署最终结论**：Splash 1.5.0 + `mlx-community/Qwen3.8-27B-4bit`（int8 KV、ANE 默认、30G 上限、256K ctx、persistent-cache 16G/512M、idle 120m）——36 tok/s / prefill 528–800 / 质量门 95.2%；定位质量档，日常 agent 仍用 35B-MoE（131–170 tok/s）。
