@@ -407,15 +407,18 @@ class TestProxyStateIntegration(unittest.TestCase):
         # 2026-08-29 路由决策: 订阅零边际优先 — sonnet/haiku 首发 glm-5.3-flash,
         # kimi(Kimi Code 会员)作第二零边际备援(sonnet=k3/haiku=highspeed/opus=coding),
         # deepseek 退为链上兜底; opus 保持 glm-5.3 首发。
+        # 2026-11-05 临时移除 kimi 链位（Kimi /usages: remaining=17/100,
+        # reset 2026-11-09T06:56Z≈北京 14:56）——恢复时按原位置加回：
+        # sonnet 链位 3=k3 / haiku 链位 3=kimi-for-coding-highspeed / opus 链位 3=kimi-for-coding。
         self.assertEqual(prefs["claude-sonnet-4-6"]["cloud_model"], "glm-5.3-flash-cn")
         self.assertEqual(prefs["claude-sonnet-4-6"]["fallback_models"],
-                         ["glm-5.3-flash", "k3", "glm-5.3", "deepseek-flash"])
+                         ["glm-5.3-flash", "glm-5.3", "deepseek-flash"])
         self.assertEqual(prefs["claude-haiku-4-5"]["cloud_model"], "glm-5.3-flash-cn")
         self.assertEqual(prefs["claude-haiku-4-5"]["fallback_models"],
-                         ["glm-5.3-flash", "kimi-for-coding-highspeed", "deepseek-flash"])
+                         ["glm-5.3-flash", "deepseek-flash"])
         self.assertEqual(prefs["claude-opus-4-7"]["cloud_model"], "glm-5.3-cn")
         self.assertEqual(prefs["claude-opus-4-7"]["fallback_models"],
-                         ["glm-5.3", "kimi-for-coding", "glm-5.3-flash", "deepseek-flash"])
+                         ["glm-5.3", "glm-5.3-flash", "deepseek-flash"])
 
     def test_catalog_file_actually_loaded(self):
         import proxy_state
@@ -520,9 +523,10 @@ class TestRoutePoliciesJson(unittest.TestCase):
         self.assertTrue(pj["models"]["k3"]["direct_capable"])
         self.assertFalse(pj["models"]["local-default"]["direct_capable"])
         # opus routed to glm-5.3 (Z.ai subscription) with glm-5.3-flash + deepseek chain backup
+        # 2026-11-05 临时移除 kimi-for-coding 链位（reset 11-09 14:56 后恢复）
         self.assertEqual(pj["preferences"]["claude-opus-4-7"]["cloud_model"], "glm-5.3-cn")
         self.assertEqual(pj["preferences"]["claude-opus-4-7"]["fallback_models"],
-                         ["glm-5.3", "kimi-for-coding", "glm-5.3-flash", "deepseek-flash"])
+                         ["glm-5.3", "glm-5.3-flash", "deepseek-flash"])
         # 订阅零边际优先: sonnet/haiku 首发 glm-5.3-flash
         self.assertEqual(pj["preferences"]["claude-sonnet-4-6"]["cloud_model"], "glm-5.3-flash-cn")
         self.assertEqual(pj["preferences"]["claude-haiku-4-5"]["cloud_model"], "glm-5.3-flash-cn")
@@ -571,8 +575,9 @@ class TestV1ModelsMetadata(unittest.TestCase):
         self.assertEqual(meta["context_chars"], 1000000)
         self.assertEqual(meta["price"]["input"], 0)   # subscription marginal cost
         # 2026-08-29: 国内站(zhipu-cn)置首, 链上备援 glm-5.3 + kimi-for-coding + glm-5.3-flash, deepseek 兜底
+        # 2026-11-05 临时移除 kimi-for-coding 链位（reset 11-09 14:56 后恢复）
         self.assertEqual(meta["fallback_models"],
-                         ["glm-5.3", "kimi-for-coding", "glm-5.3-flash", "deepseek-flash"])
+                         ["glm-5.3", "glm-5.3-flash", "deepseek-flash"])
         self.assertTrue(meta["direct_capable"])       # zhipu has an Anthropic endpoint
 
     def test_sonnet_flash_metadata(self):
