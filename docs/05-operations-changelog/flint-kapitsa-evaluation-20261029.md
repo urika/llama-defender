@@ -302,3 +302,11 @@ curl -sI --max-time 10 "https://huggingface.co/RecursiveSI/flint-int4/resolve/ma
 ```
 
 **注意**：届时若拿到草稿器，Flint 的定位应从「质量持平的备选」升为「同质量、更快、更省内存的生产候选」，但仍须先过 SWE 臂（官方榜为 agentic coding 口径，我们尚未验证）与自指逻辑思考收敛复测（原生 4bit 未测）。
+
+## 六、2026-11-05 补记：Splash 1.5.0 上的 Flint 复测（结论不变）
+
+- Splash 1.5.0 的 Flint **只接受 GGUF**（MLX safetensors 报 `Flint loads from a GGUF only`）
+- 用 `flint-UD-Q4_K_XL.gguf`（23GB）载入：`--model unsloth/flint-GGUF --model-dir <GGUF 目录> --draft-model <Flint-DFlash2 本地目录>`；78s 就绪，128K ctx，内存 26.3GB
+- **DFlash2 草稿未被拾取**：已下载 `incoai/Flint-DFlash2`（768MB bf16 safetensors，DFlash2DraftModel，block_size=8，target_layers[5,15,26,36,46]），但启动日志无任何 draft 相关行（`--draft-model` 本地目录形式静默跳过）
+- 无草稿 decode **73.5（256 tok）/ 115.9（512 tok）tok/s** < 生产 optiq 131–170 → **无收益，维持不采纳**；Flint 留作能力档备件
+- 交叉参照：同批 27B 降思考微调（ThinkingCap DWQ / Swift 1.5）评估见 `thinking-tune-27b-evaluation-20261105.md`

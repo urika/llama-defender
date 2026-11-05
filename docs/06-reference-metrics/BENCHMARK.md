@@ -600,3 +600,28 @@ SHORT decode: wall=0.37s  pred=112  decode=335.0  ttft=38ms  draft=98/97
 3. 防幻觉红线（unanswerable 2/2）三代全守——拒答纪律不随模型规模变化。
 4. 门语义提示：thinking-on 时该门不可用（预算结构冲突），如需测量 reasoning 模式质量需另建
    预算基准（thinking 预算单列），已记入工具注。
+
+---
+
+## Splash 1.5.0 升级与长上下文 decode 实测（2026-11-05）
+
+### 升级验收（1.4.0 → 1.5.0）
+- 质量门 v3：**PASS 58/62 = 93.5%**（与 1.4.0 完全一致，无回归）
+- decode：**131–170 tok/s**（1.4.0 基线 116–132 → **+15~30%**）；TTFT 缓存热后亚秒
+- 新增旗标：`--max-cache-disk-writes`、`--thinking-end-text`；多模态 `--model-dir/--draft-model/--mmproj`
+- 生产 conf 同步：`--max-memory 28G`（Metal 硬顶，替代 auto 41GiB）+ `--max-cache-disk 16G`
+
+### 长上下文 decode 曲线（生产 optiq-35B，thinking off，每点唯一 nonce 破缓存）
+| 上下文 tokens | TTFT | prefill tok/s | decode tok/s |
+|---|---|---|---|
+| 1.2K | 4.5s（首次冷启） | 266 | 114.9 |
+| 4.6K | 1.58s | 2,923 | 99.6 |
+| 9.2K | 3.3s | 2,792 | 134.8 |
+| 18.4K | 7.3s | 2,513 | 135.9 |
+| 36.8K | 18.2s | 2,025 | 119.5 |
+| 55.1K | 32.9s | 1,673 | 81.8 |
+
+读法：decode 在 2–37K 稳定 115–136 tok/s（MoE 3B 激活 + DFlash2），55K 起降到 ~82（KV 带宽/注意力占比上升）；prefill 从 ~2.9K 缓降至 1.7K tok/s，55K 冷 prefill 约 33s。
+
+### 参照：官方 27B（Splash 1.5.0，64K ctx，无草稿）
+- 质量门 **PASS 95.2%**（summary 7/7）；decode **33.7（256 tok）/ 36.1（512 tok）tok/s**（稠密 27B 带宽受限）
