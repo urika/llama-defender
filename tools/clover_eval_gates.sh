@@ -25,7 +25,7 @@ cd "$REPO_ROOT" || exit 1
 
 CLOVER_CONF="kapitsa-clover-35b-a3b"
 PROD_CONF="splash-qwen36-35b-optiq"
-PACK_DIR="${CLOVER_PACK_DIR:-/tmp/clover-pack}"
+PACK_DIR="${CLOVER_PACK_DIR:-$HOME/models/.partial/clover-35b-a3b-4bit}"
 BASE="http://127.0.0.1:8081/v1"
 MODEL="clover-35b-a3b:4bit"
 
@@ -87,8 +87,10 @@ fi
 
 if ! pack_ready "$PACK_DIR"; then
     err "权重不齐：${PACK_DIR}（需要 4 个 >100MB 的 model-*.safetensors）"
-    err "下载：HF_ENDPOINT=https://hf-mirror.com huggingface-cli download \\"
-    err "        kapitsaprime/Clover-35B-A3B-Preview-MLX-4bit --local-dir $PACK_DIR"
+    err "下载（可续传：断了重跑同一条即可，已下的分片不重下）："
+    err "  HF_ENDPOINT=https://hf-mirror.com huggingface-cli download \\"
+    err "      kapitsaprime/Clover-35B-A3B-Preview-MLX-4bit --local-dir ${PACK_DIR}"
+    err "  注：当前网络到美西 CDN 仅 1–6 MB/s（19.5GB ≈ 数小时）⇒ 换网络/时段再下。"
     exit 1
 fi
 

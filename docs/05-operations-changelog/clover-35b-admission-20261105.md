@@ -10,7 +10,7 @@
 | 35B 基线复测（不回归） | ✅ **145.3–153.8 tok/s**，文档基线 148–150 | kapitsa 自计时行：`2,912 tokens in 20,037 ms (145.3 tok/s), KFlash (DFlash2)`；`3,000 tokens in 19,502 ms (153.8 tok/s)` |
 | Clover conf | ✅ 新增 `configs/kapitsa-clover-35b-a3b.conf` | `manage.sh list` 可见；`config-lint` 通过 |
 | 四门评估脚本 | ✅ 新增 `tools/clover_eval_gates.sh`（bash-script-validator 全绿） | 门①冒烟 / 门②质量门 v3 / 门③思考分布 / 门④decode |
-| 权重下载 | ⏳ **网络瓶颈**：HF 镜像 → 美西 CDN 仅 1–6 MB/s；19.53GB 预计数小时 | `huggingface-cli download kapitsaprime/Clover-35B-A3B-Preview-MLX-4bit --local-dir /tmp/clover-pack`（后台进行中） |
+| 权重下载 | ⏸️ **已暂停**（网络不达标）：HF 镜像 → 美西 CDN 仅 1–6 MB/s（8 workers 一度 0），19.53GB 需数小时 | 部分下载 **3.0GB** 已迁到持久路径 `~/models/.partial/clover-35b-a3b-4bit`（含 4 个 `.incomplete` 分片，**可续传**）；恢复网络后重跑同一条命令即可续传，见下 §六 |
 
 ## 二、35B 基线复测（kapitsa 0.2.28，回归门）
 
@@ -53,3 +53,35 @@ tools/clover_eval_gates.sh --wait-pack    # 自动：pull --from → 切引擎 �
 - 权重下载完成后跑四门，判据沿用 11-05 文档：①可加载且非空输出 ②质量门 overall≥0.75 且 unanswerable=1.0 ③4096 预算下 content/reasoning 分布 ④decode 对标 35B。
 - `~/models/thinkingcap-27b-dwq`(22G) + `swift-27b-int4`(19G) 仍占 41GB（已否决臂），可清理腾空间。
 - `configs/splash-qwen36-35b-optiq.conf` 头部仍写 "Splash 1.4.0"，实际已 1.5.0 —— 待订正。
+
+## 六、暂停与恢复（2026-11-05 18:5x 暂停）
+
+**当前状态**：下载与四门 runner **均已停止**（`huggingface-cli download` + `clover_eval_gates.sh --wait-pack` 都已 kill）。
+生产栈未受影响：引擎 = `mlx-community/Qwen3.6-35B-A3B-OptiQ-4bit`（Splash 1.5.0）、proxy 200、`memory_pressure=normal`、
+`denied_reservations=0`。
+
+**已保住的东西**：
+
+| 项 | 位置 | 说明 |
+|---|---|---|
+| 部分权重 3.0GB | `~/models/.partial/clover-35b-a3b-4bit` | 4 个 `.incomplete` 分片在 `.cache/huggingface/download/` ⇒ **可续传**，不重下 |
+| 草稿器 1.0GB（已完整） | `~/.cache/kapitsa/models/clover-35b-a3b-4bit/dflash2/` | 35B 的 DFlash2 草稿（config.json + LICENSE + model.safetensors），与 35B 包内那份字节一致 |
+| conf + 评估脚本 | `configs/kapitsa-clover-35b-a3b.conf`、`tools/clover_eval_gates.sh` | 已提交（`80c9e99` / `b79c00e`） |
+
+**恢复步骤（网络合适时）**：
+
+```bash
+cd /Users/jinsongwang/APP/llama.cpp
+# ① 续传（断了可重复执行；已下分片不重下）
+HF_ENDPOINT=https://hf-mirror.com huggingface-cli download \
+  kapitsaprime/Clover-35B-A3B-Preview-MLX-4bit \
+  --local-dir ~/models/.partial/clover-35b-a3b-4bit
+# ② 等齐后一键跑四门（pull --from → 切引擎 → 门①~④ → 自动切回生产栈）
+tools/clover_eval_gates.sh --wait-pack
+```
+
+**若网络仍不达标的可选路径**（均已实测）：
+- ModelScope 原仓 `Diffuspace/Clover-35B-A3B-Preview`（64.6GB bf16）：单连接 6.4 MB/s、4 并发合计 ~2 MB/s
+  ⇒ 不划算（还要 69GB 磁盘 + kapitsa `tools/convert_clover.py` 转换）；
+- ModelScope GGUF（`AtomicChat/...-GGUF`，13–26GB）：**不可行** —— kapitsa `import` 不支持扩散架构；
+- `hf_transfer`（Rust 分块）：该仓走 Xet ⇒ 反而卡死 0 MB/s。
