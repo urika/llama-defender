@@ -34,3 +34,16 @@
 - 权重：`~/models/thinkingcap-27b-dwq`（22.6GB）、`~/models/swift-27b-int4`（19.6GB）——按需保留/清理
 - 生产已恢复：splash 1.5.0 + `splash-qwen36-35b-optiq.conf`（:8081 healthy，proxy 200，embedgemma2 8083 在跑）
 - 队列：`thinkingcap-swift-27b-1104` 完成（不采纳）；下一项 `clover-eval-1101`（块扩散，需 kapitsa 0.2.25 + ~20GB 下载）
+
+## 五、oMLX 运行时评估（2026-11-06）
+
+背景：社区 M5 Pro 报告 oQ4e-mtp + oMLX 达 76.2 tok/s（88K ctx），远高于 Splash 同权重的 33 tok/s。验证该路径是否可复现。
+
+- **安装**：oMLX 0.7.4.dev1 wheel（GitHub Releases，41MB，**含预编译自定义内核**）装入独立 venv（Python 3.12）；`native_kernel_status` 四项（attention/lowbit/quant_matmul/sparse_index）全 available。本机无完整 Xcode，走 wheel 而非源码编译。
+- **服务**：`omlx serve --model-dir ~/models/qwen38-27b-oq4e-mtp --port 8086`（模型识别为 `qwen38-27b-oq4e-mtp`，262K ctx）。
+- **MTP 已激活**（日志实证）：`MTP path activated`（model has mtp_forward），`MTP finish=length tokens=64 cycles=31 tok/cycle=2.06 accept=26/48 (54.2%)`。
+- **实测 decode（1024 tok 稳态，两跑一致）**：**26.1 tok/s**（430/436 tok ÷ 16.5-16.7s）；8K prompt 冷 prefill 场景 5.8 tok/s（4256 prompt）。
+- **调参尝试**：默认 memory-guard（ceiling 31.8GB）→ `--memory-guard-gb 40` 复测仍 **26.1**（非内存节流瓶颈；瓶颈是 MTP patch 的周期率 ≈12.7 cycles/s）。
+- **结论**：**oMLX 路线否掉**。同权重下 Splash 36.0 vs oMLX 26.1；社区 76.2 未能复现（推测为 64GB 机/不同测量口径）。27B 本地最优解维持 **Splash 1.5.0 + mlx-community 4bit**（36 tok/s / prefill 528-800 / 门 95.2%）。
+
+产物：`~/models/qwen38-27b-oq4e-mtp`（16GB，可清理）；`/tmp/opencode/omlx-venv`（可清理）。
