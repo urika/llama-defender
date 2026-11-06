@@ -10,7 +10,8 @@
 | 35B 基线复测（不回归） | ✅ **145.3–153.8 tok/s**，文档基线 148–150 | kapitsa 自计时行：`2,912 tokens in 20,037 ms (145.3 tok/s), KFlash (DFlash2)`；`3,000 tokens in 19,502 ms (153.8 tok/s)` |
 | Clover conf | ✅ 新增 `configs/kapitsa-clover-35b-a3b.conf` | `manage.sh list` 可见；`config-lint` 通过 |
 | 四门评估脚本 | ✅ 新增 `tools/clover_eval_gates.sh`（bash-script-validator 全绿） | 门①冒烟 / 门②质量门 v3 / 门③思考分布 / 门④decode |
-| 权重下载 | ⏸️ **已暂停**（网络不达标）：HF 镜像 → 美西 CDN 仅 1–6 MB/s（8 workers 一度 0），19.53GB 需数小时 | 部分下载 **3.0GB** 已迁到持久路径 `~/models/.partial/clover-35b-a3b-4bit`（含 4 个 `.incomplete` 分片，**可续传**）；恢复网络后重跑同一条命令即可续传，见下 §六 |
+| 权重下载 | ✅ **完成**（19.53GB / 18.19GiB，17 分钟 @ ~20.7 MB/s） | 用新增的 `tools/dl_parallel_hf.py`（分片并行；单连接被限 2.2MB/s，12 并发叠加到 ~20MB/s）。见 §六 |
+| 四门评估 | ✅ **全过**：①冒烟非空 ②质量门 **PASS 57/62 = 91.9%**（7 类全部过线、unanswerable 2/2）③思考分布 content 484 + reasoning 256 chars（非空）④decode **133.5 tok/s**（2.1 tok/cycle） | 见 §七 |
 
 ## 二、35B 基线复测（kapitsa 0.2.28，回归门）
 
@@ -85,3 +86,58 @@ tools/clover_eval_gates.sh --wait-pack
   ⇒ 不划算（还要 69GB 磁盘 + kapitsa `tools/convert_clover.py` 转换）；
 - ModelScope GGUF（`AtomicChat/...-GGUF`，13–26GB）：**不可行** —— kapitsa `import` 不支持扩散架构；
 - `hf_transfer`（Rust 分块）：该仓走 Xet ⇒ 反而卡死 0 MB/s。
+
+## 七、四门实测结果（2026-11-06 20:36，M5 Pro 48GB，kapitsa 0.2.28）
+
+引擎：`kapitsa serve --model clover`（`NI_CLOVER_DECODE=auto` → 35B 的 DFlash2 草稿 + KFlash 树验证），
+`--context 131072 --slots 1`。四门由 `tools/clover_eval_gates.sh` 一键跑完（直连 :8081，不经过代理路由）。
+
+### 门① 加载冒烟 ✅
+186 completion tokens，输出 61 字中文（关于扩散解码的解释）——**非空且语义正常**。
+（对照：ThinkingCap 3.8 DWQ 在 Kapitsa 上"烧掉 4096 token、content/reasoning 均 0 字符"，本模型没有这个症状。）
+
+### 门② 质量门 v3（62 金标 / 7 类）✅ **PASS 57/62 = 91.9%**
+
+| 类别 | 得分 | 通过线 | |
+|------|------|--------|---|
+| coding | 9/10 = 90.0% | 62.5% | ✓ |
+| extraction | 12/13 = 92.3% | 75.0% | ✓ |
+| grounding | 8/9 = 88.9% | 66.7% | ✓ |
+| refine | 6/6 = 100.0% | 50.0% | ✓ |
+| summary | 6/7 = 85.7% | 66.7% | ✓ |
+| tagging | 10/10 = 100.0% | 87.5% | ✓ |
+| tool_call | 6/7 = 85.7% | 80.0% | ✓ |
+| unanswerable（防幻觉红线） | 2/2 = 100% | 100% | ✓ |
+
+**5 个失败用例**（值得记的短板）：
+- `TOOL02_create_ticket`：**该发 tool_call 却直接回文本**（"已创建工单…"）⇒ 扩散模型在**工具调用纪律**上偏弱；
+- `C07_en_summary`：要点全覆盖（4/4）但 182 字 > 上限 120 ⇒ **长度控制**；
+- `D09_numeric`：答 82（应为 83）⇒ 偶发算术；
+- `A01_product_announce`（extraction 个别字段）、`COD04_extract_versions`（coding exec 断言）。
+
+### 门③ 思考分布 ✅
+4096 预算下：`finish=stop`、438 completion tokens、**content 484 字符 + reasoning 256 字符** ⇒ 内容与思考通道都正常落地。
+
+### 门④ decode ✅ **133.5 tok/s**（kapitsa 自计时：1,385 tokens / 10,364 ms，2.1 tok/cycle；端点侧折算 146.8）
+
+### 横向对照
+
+| 模型 | 质量门 | decode | 说明 |
+|---|---|---|---|
+| **Clover-35B-A3B**（本次） | **91.9%** | **133.5 tok/s** | 块扩散；128K ctx；权重 18.19GiB |
+| Qwen3.6-35B-A3B OptiQ（现役, Splash 1.5.0） | 93.5% | 131–170 tok/s | 生产主力 |
+| Qwen3.6-35B-A3B-4bit（kapitsa MTP+KFlash） | 91.9% | 145.3–153.8 tok/s | 速度档 |
+| 官方 Qwen3.8-27B（Splash 1.5.0） | 95.2% | 36.1 tok/s | 质量档 |
+
+⇒ **Clover 的质量（91.9%）与 35B-4bit 档持平，decode（133.5）接近 35B 现役档**，且是 128K 上下文的
+扩散模型；短板集中在**工具调用纪律**与**长度/算术精度**。是否采纳取决于批跑对 tool_call 的依赖程度
+—— 若主力用于 agentic 编码（强依赖 tool_call），当前证据**不足以替换现役 35B**；若用于长文本生成/
+摘要类任务，值得一测。
+
+### 现场
+
+- 生产栈已由脚本 trap **自动切回**：`splash-qwen36-35b-optiq` + `Qwen3.6-35B-A3B-OptiQ-4bit`，proxy 200；
+- 权重：`~/.cache/kapitsa/models/clover-35b-a3b-4bit`（APFS clone，不额外占空间）+ 下载缓存
+  `~/models/.partial/clover-35b-a3b-4bit`（18GB，可删）；
+- 报告：`logs/knowledge_gate/gate-20261106-203723.json`；KFlash 预算标定
+  `~/.cache/kapitsa/kflash/clover-35b-a3b-4bit-dflash2-b4-Apple_M5_Pro.json`。

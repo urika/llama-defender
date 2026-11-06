@@ -178,7 +178,15 @@ def download_file(repo, name, size, local_dir, chunk_bytes, pool, progress):
                     if not buf:
                         break
                     out.write(buf)
-    os.rmdir(parts_dir) if not os.listdir(parts_dir) else None
+    # 拼装完成后删掉分片，否则目录会被"最终文件 + 分片"双份占用（实测 19.5GB → 36GB）
+    for idx in range(len(ranges)):
+        part = os.path.join(parts_dir, f"{idx:05d}.part")
+        if os.path.exists(part):
+            os.remove(part)
+    try:
+        os.rmdir(parts_dir)
+    except OSError:
+        pass
     if os.path.getsize(final) != size:
         raise RuntimeError(f"拼装后大小不符 {name}: {os.path.getsize(final)} != {size}")
     log(f"完成 {name}（{size/2**20:.1f} MiB）")
