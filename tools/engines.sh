@@ -24,7 +24,25 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONF_DIR="$ROOT/configs"
 ENGINE_DIR="$ROOT/.engines"
 LOG_DIR="$ROOT/logs"
-RAPID_MLX_BIN="$ROOT/.venv-rapidmlx/bin/rapid-mlx"
+# rapid-mlx 可执行文件解析：升级到 0.14.3 时 venv 被改名成 .venv-rapidmlx-0143，
+# 而这里原先硬编码 .venv-rapidmlx ⇒ 启动 ornith-9b 直接 "No such file or directory"。
+# 现在按优先级解析：显式 env > 无版本目录 > 版本化目录中版本号最大的那个。
+_resolve_rapid_mlx_bin() {
+    if [[ -n "${RAPID_MLX_BIN_OVERRIDE:-}" ]]; then
+        echo "$RAPID_MLX_BIN_OVERRIDE"; return 0
+    fi
+    local cand
+    if [[ -x "$ROOT/.venv-rapidmlx/bin/rapid-mlx" ]]; then
+        echo "$ROOT/.venv-rapidmlx/bin/rapid-mlx"; return 0
+    fi
+    # 版本化 venv：取版本号最大者（sort -V）
+    cand="$(ls -d "$ROOT"/.venv-rapidmlx-*/ 2>/dev/null | sort -V | tail -1)"
+    if [[ -n "$cand" && -x "${cand}bin/rapid-mlx" ]]; then
+        echo "${cand}bin/rapid-mlx"; return 0
+    fi
+    echo "$ROOT/.venv-rapidmlx/bin/rapid-mlx"   # 兜底（保留原路径供报错）
+}
+RAPID_MLX_BIN="$(_resolve_rapid_mlx_bin)"
 mkdir -p "$ENGINE_DIR"
 
 # 颜色
