@@ -36,8 +36,10 @@ ARMS="${1:-both}"
 
 CONF_A=splash-qwen36-35b-optiq
 CONF_B=ornith-35b-a3b
+CONF_C=ornith-35b-a3b-oq4e-mtp
 TARGET_A=llama-defender-splash35
 TARGET_B=llama-defender-ornith35
+TARGET_C=llama-defender-38
 
 info()  { printf '\033[0;32m[AB]\033[0m %s\n' "$*"; }
 warn()  { printf '\033[1;33m[AB]\033[0m %s\n' "$*"; }
@@ -133,7 +135,7 @@ for line in open(path):
         r = json.loads(line)
     except Exception:
         continue
-    if r.get('target') not in ('llama-defender-splash35', 'llama-defender-ornith35'):
+    if r.get('target') not in ('llama-defender-splash35', 'llama-defender-ornith35', 'llama-defender-38'):
         continue
     started = r.get('started_at') or ''
     if not started.startswith('2026-11-06') and not started.startswith('2026-11-07'):
@@ -165,6 +167,9 @@ if [[ "$ARMS" == "both" || "$ARMS" == "optiq" ]]; then
 fi
 if [[ "$ARMS" == "both" || "$ARMS" == "ornith" ]]; then
     _run_arm ornith "$CONF_B" "$TARGET_B" "ornith-ai/Ornith-1.5-35B-A3B-MLX-4bit"
+fi
+if [[ "$ARMS" == "mtp" ]]; then
+    _run_arm ornithmtp "$CONF_C" "$TARGET_C" "pyros-vault/Ornith-1.5-35B-A3B-oQ4e-fixed-mtp"
 fi
 
 info "恢复生产 conf：$CONF_A"

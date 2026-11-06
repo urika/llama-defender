@@ -55,3 +55,48 @@ OptiQ 最长 173s。同轮次下 Ornith 的 token 产出也低（1,153 vs 8,495�
 - 脚本：`tools/ab_local_engines.sh`（可复用：`tools/ab_local_engines.sh [both|optiq|ornith]`，
   环境变量 `AB_MAX_TURNS` / `AB_INSTANCES` / `AB_PER_INSTANCE_MIN` 调节预算）
 - 提交：`c9f245a`
+
+---
+
+## 五、V2 复测：oQ4e-fixed-mtp 包（`pyros-vault/Ornith-1.5-35B-A3B-oQ4e-fixed-mtp`）
+
+按上文第 3 条建议下载了该包（**20.15 GiB / 19.9 分钟 / 17.2 MB/s**）并验证 MTP 能否救回来。
+
+### 结论：**MTP 在本机不可启用**（平台级拒绝，与模型包无关）
+
+该包确实带 MTP 头（`config.json` 里有 `language_model.mtp.layers.0.*`，40 层主干 + 1 层 MTP），
+但 rapid-mlx **两个构建都拒绝为这个 family 注入**：
+
+| 构建 | 结果 |
+|---|---|
+| homebrew **0.12.12**（`manage.sh` 实际解析到的那个） | `[MTP-vendored] dispatch_mtp_inject returned False for model_type='qwen3_5_moe'` → `RuntimeError: MTP speculative-config was set but the family MTP injector rejected the model` → **startup failed** |
+| `.venv-rapidmlx-0143` **0.14.3** | 同样的 `family MTP injector rejected the model` → startup failed |
+
+⇒ 与 AGENTS.md「hybrid 骨干被 rapid-mlx 门控关闭投机解码」一致。**MTP 假设被证伪**，
+不是"换包就能快"，而是 runtime 层面这条路本机走不通。
+
+### oQ4e 包（不开 MTP）的实测
+
+| 指标 | oQ4e（0.14.3） | 官方 MLX-4bit（对照） |
+|---|---|---|
+| decode（1,644 tok 长输出） | **90.2 tok/s** | 105.9 tok/s |
+| prefill（18,018 tok，~70K 字符） | **~2,070 tok/s**（8.7s） | 未单测；agentic 实测每轮中位 44.3s |
+
+decode 变慢是预期的——oQ4e 把大量层放在 8-bit（config 里 visible 的 `bits: 8`），
+权重更大 ⇒ 带宽受限的 decode 更慢；换来的是质量（混合精度的初衷）。
+**prefill 本身不慢（~2,070 tok/s，与 Splash 同档）** ⇒ 进一步佐证 V1 的判读：
+7.7× 的每轮差距来自 **prefix cache 命中率（77% vs 92%）+ Splash 的 DFlash2 投机解码**，
+不是 raw prefill 吞吐。
+
+### 顺带发现（配置漂移）
+
+`manage.sh` 起主引擎时解析到的是 **homebrew 的 rapid-mlx 0.12.12**
+（`/opt/homebrew/Cellar/rapid-mlx/0.12.12`），而 `tools/engines.sh`（修过路径解析后）用的是
+**`.venv-rapidmlx-0143` 的 0.14.3** ⇒ **主/辅引擎跑在两个不同版本的 rapid-mlx 上**。
+这会让"同一个 conf 在主档与 aux 档行为不同"，建议后续统一（把主档也指向 venv，或反过来）。
+
+### 产物
+
+- conf：`configs/ornith-35b-a3b-oq4e-mtp.conf`（**默认不开 MTP**，注释里记了根因与两个构建的报错）
+- 权重：`~/models/.partial/ornith-35b-a3b-oq4e-mtp`（20.15 GiB，可删）
+- 生产已恢复（splash OptiQ / proxy 200 / :8084 已释放）
