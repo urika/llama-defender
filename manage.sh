@@ -27,6 +27,82 @@ ACTIVE_CONF="$CONFIG_DIR/active.conf"
 : "${PROXY_HOST:=127.0.0.1}"
 
 # ============================================================
+# ============================================================
+# 密钥：macOS 登录钥匙串（权威来源）
+# ============================================================
+# 键名清单须与 proxy_state.KEYCHAIN_SECRET_NAMES / configs/models.json 的
+# providers[].key_env 保持一致。缺失的键静默跳过，由 legacy conf 兜底。
+# 管理命令见 `./manage.sh secrets-list` / `secrets-import`。
+_KEYCHAIN_NAMES=(LLAMA_API_KEY PROXY_CLOUD_API_KEY KIMI_API_KEY ZAI_API_KEY BIGMODEL_API_TOKEN)
+
+_keychain_service() { echo "${PROXY_KEYCHAIN_SERVICE:-llama.cpp-proxy}"; }
+
+_keychain_available() {
+    [[ "$(uname -s)" == "Darwin" ]] && command -v security >/dev/null 2>&1
+}
+
+_keychain_read() {  # $1=name → stdout 值（缺失时非零退出，不打印）
+    local svc; svc=$(_keychain_service)
+    security find-generic-password -s "$svc" -a "$1" -w 2>/dev/null
+}
+
+_load_keychain_secrets() {
+    _keychain_available || return 0
+    local name val loaded=0
+    for name in "${_KEYCHAIN_NAMES[@]}"; do
+        val=$(_keychain_read "$name") || continue
+        [[ -n "$val" ]] || continue
+        export "$name=$val"
+        loaded=$((loaded + 1))
+    done
+    # 静默：每条 manage.sh 命令都会调用 _load_config，不能回显噪声。
+    # 排查可用 ./manage.sh secrets-list 查看就绪状态。
+    (( loaded > 0 )) && [[ -n "${MANAGE_DEBUG:-}" ]] && \
+        echo "[secrets] 已从钥匙串加载 ${loaded} 项 (service=$(_keychain_service))" >&2
+    return 0
+}
+
+# 一次性迁移：把 legacy 明文 conf 的值写入钥匙串（-U 覆盖同名项）。
+# 只打印键名，任何情况下都不回显值。
+_cmd_secrets_import() {
+    _keychain_available || { echo "!! 非 macOS 或缺少 security 命令，跳过" >&2; return 1; }
+    local legacy="$CONFIG_DIR/secret.local.conf"
+    [[ -f "$legacy" ]] || { echo "!! 未找到 $legacy" >&2; return 1; }
+    local svc; svc=$(_keychain_service)
+    local name val n=0
+    for name in "${_KEYCHAIN_NAMES[@]}"; do
+        # 三种格式同 _parse_conf_env 语义：双引号 / 单引号 / 裸值（均可带行尾注释）
+        val=$(sed -nE \
+            -e "s/^[[:space:]]*(export[[:space:]]+)?${name}=\"([^\"]*)\".*/\2/p" \
+            -e "s/^[[:space:]]*(export[[:space:]]+)?${name}='([^']*)'.*/\2/p" \
+            -e "s/^[[:space:]]*(export[[:space:]]+)?${name}=([^\"'[:space:]#]*).*/\2/p" \
+            "$legacy" | head -1)
+        [[ -n "$val" ]] || continue
+        if security add-generic-password -s "$svc" -a "$name" -w "$val" -U 2>/dev/null; then
+            echo "  ✓ $name → 钥匙串 (service=$svc)"
+            n=$((n + 1))
+        else
+            echo "  ✗ $name 写入失败" >&2
+        fi
+    done
+    echo "[secrets] 迁移完成：${n} 项已入钥匙串" >&2
+    return 0
+}
+
+_cmd_secrets_list() {
+    _keychain_available || { echo "!! 非 macOS 或缺少 security 命令" >&2; return 1; }
+    local svc; svc=$(_keychain_service)
+    echo "service=$svc"
+    local name
+    for name in "${_KEYCHAIN_NAMES[@]}"; do
+        if _keychain_read "$name" >/dev/null; then
+            echo "  ✓ $name"
+        else
+            echo "  - $name (未设置)"
+        fi
+    done
+}
+
 # 加载配置文件（如果存在）
 # ============================================================
 _load_config() {
@@ -34,18 +110,19 @@ _load_config() {
         # shellcheck source=/dev/null
         source "$ACTIVE_CONF"
     fi
-    # Always load local secrets (API keys) if present — git-ignored.
-    # This makes LLAMA_API_KEY available at startup so hot-switch to
-    # cloud mode works without restarting manage.sh.
+    # 密钥：钥匙串优先（不落盘），legacy 明文 conf 仅作兜底。
+    # set -a 使变量（含分提供商 KIMI_API_KEY/ZAI_API_KEY 等
+    # model_registry providers.key_env 引用的 key）导出给代理子进程。
+    set -a
+    # 顺序刻意如此：先加载 legacy 明文，再由钥匙串覆盖。
+    # 这样钥匙串始终是权威值，明文不可能反向盖掉已轮换的密钥；
+    # 且无需写任何临时文件（避免密钥再次落盘）。
     if [[ -f "$CONFIG_DIR/secret.local.conf" ]]; then
         # shellcheck source=/dev/null
-        # set -a 使 secret 中的变量（含分提供商 KIMI_API_KEY/ZHIPU_API_KEY 等
-        # model_registry providers.key_env 引用的 key）导出给代理子进程，
-        # 启动即生效，无需依赖首次 SIGHUP 补载。
-        set -a
         source "$CONFIG_DIR/secret.local.conf"
-        set +a
     fi
+    _load_keychain_secrets
+    set +a
 }
 
 # 加载当前激活配置
@@ -161,6 +238,29 @@ NC='\033[0m'
 info()  { echo -e "${GREEN}[INFO]${NC} $*"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*"; }
+
+# ============================================================
+# rapid-mlx 可执行文件解析（2026-11-07 统一主/辅引擎版本）
+# ============================================================
+# 背景：manage.sh 原先走 PATH 上的 `rapid-mlx`（homebrew 0.12.12），而 tools/engines.sh
+# 解析到仓库内 `.venv-rapidmlx-0143`（0.14.3）⇒ **主档与 aux 档跑在两个版本上**，
+# 同一个 conf 行为可能不同（MTP 支持、KV 量化行为、hybrid checkpoint 特性）。
+# 本函数与 tools/engines.sh 的 `_resolve_rapid_mlx_bin()` 语义一致，**两边须同步修改**：
+#   env 覆盖 > 无版本 venv > 版本化 venv（sort -V 取最大）> PATH 兜底
+_resolve_rapid_mlx_bin() {
+    if [[ -n "${RAPID_MLX_BIN_OVERRIDE:-}" ]]; then
+        echo "$RAPID_MLX_BIN_OVERRIDE"; return 0
+    fi
+    local cand
+    if [[ -x "$SCRIPT_DIR/.venv-rapidmlx/bin/rapid-mlx" ]]; then
+        echo "$SCRIPT_DIR/.venv-rapidmlx/bin/rapid-mlx"; return 0
+    fi
+    cand="$(ls -d "$SCRIPT_DIR"/.venv-rapidmlx-*/ 2>/dev/null | sort -V | tail -1)"
+    if [[ -n "$cand" && -x "${cand}bin/rapid-mlx" ]]; then
+        echo "${cand}bin/rapid-mlx"; return 0
+    fi
+    echo "rapid-mlx"   # PATH 兜底（homebrew）
+}
 
 # ============================================================
 # 生命周期事件日志 (R7): 切换/重启/自动恢复等关键事件写入 JSONL
@@ -640,7 +740,10 @@ _start_rapid_mlx() {    _check_port "$LLAMA_PORT" || return 1
         fi
     fi
 
-    info "启动 ${LLAMA_SERVER_BIN:-rapid-mlx}..."
+    # 2026-11-07: 与 aux 引擎统一——优先用仓库内 venv 的 rapid-mlx（当前 0.14.3），
+    # 避免主档跑 homebrew 0.12.12、aux 跑 0.14.3 的版本漂移。
+    LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-$(_resolve_rapid_mlx_bin)}"
+    info "启动 ${LLAMA_SERVER_BIN}（$("$LLAMA_SERVER_BIN" --version 2>/dev/null | head -1)）..."
     info "  配置: ${CYAN}$(_current_config_name)${NC}"
     info "  模型: $LLAMA_MODEL"
     info "  地址: $LLAMA_HOST:$LLAMA_PORT"
@@ -710,7 +813,7 @@ _start_rapid_mlx() {    _check_port "$LLAMA_PORT" || return 1
         args+=("${extra[@]}")
     fi
 
-    nohup ${LLAMA_SERVER_BIN:-rapid-mlx} "${args[@]}" >> "$LOGFILE" 2>&1 &
+    nohup "$LLAMA_SERVER_BIN" "${args[@]}" >> "$LOGFILE" 2>&1 &
     local new_pid=$!
     echo "$new_pid" > "$PIDFILE"
 
@@ -2851,6 +2954,8 @@ llama.cpp / Rapid-MLX 服务管理脚本
 模型目录:
   models               显示模型目录（providers/models/routes、key 就绪状态、hash）
   models-validate      校验 configs/models.json（坏文件非零退出）
+  secrets-list         列出密钥在钥匙串中的就绪状态（service=llama.cpp-proxy）
+  secrets-import       把 configs/secret.local.conf 的明文密钥迁移进钥匙串（不回显值）
 
 自调优（BVR autotune）:
   autotune help        查看 autotune 用法（generate/list/apply/rollback/status）
@@ -3009,6 +3114,12 @@ main() {
             ;;
         list|configs)
             cmd_list
+            ;;
+        secrets-import)
+            _cmd_secrets_import
+            ;;
+        secrets-list)
+            _cmd_secrets_list
             ;;
         models)
             cmd_models

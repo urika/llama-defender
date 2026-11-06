@@ -119,6 +119,12 @@ tools/engines.sh supervise <name> --daemon   # 常驻守护（被误杀自动重
 > 验收辅助引擎时务必检查 `capabilities`，不要只看 `HTTP 200`。
 > 详见 [`docs/05-operations-changelog/engines-sh-param-alignment-20261020.md`](docs/05-operations-changelog/engines-sh-param-alignment-20261020.md)。
 
+> ⚠️ **rapid-mlx 版本（2026-11-07 统一）**：主档与 aux **同走仓库 venv `.venv-rapidmlx-1002`（1.0.2，需 Python ≥3.12）**；
+> 解析器 `_resolve_rapid_mlx_bin()` 在 `manage.sh` 与 `tools/engines.sh` 同语义（`RAPID_MLX_BIN_OVERRIDE` 覆盖 > 无版本 venv >
+> `.venv-rapidmlx-*` 取最大 > PATH）。此前主档跑 homebrew 0.12.12、aux 跑 0.14.3 的漂移已消除。
+> **1.0.2 的关键收益**：hybrid 前缀缓存真正命中（同前缀 19.6K tok 复用、TTFT 10s→**0.7s**）；decode 未见回归（102.5 tok/s）。
+> 详见 [`docs/05-operations-changelog/rapid-mlx-1.0.2-upgrade-20261107.md`](docs/05-operations-changelog/rapid-mlx-1.0.2-upgrade-20261107.md)。
+
 > ⚠️ **内存约束**：48 GB 机器上主后端（Splash 27B 约 15–19 GB）与辅助引擎（9B 约 5.7 GB）
 > **不可同时常驻**——会触发全局换页，把两者一起拖慢（实测 900-token 生成从 55.8 掉到 10.6 tok/s）。
 > 详见 [`docs/04-analysis-diagnostics/ornith-9b-memory-pressure-20261020.md`](docs/04-analysis-diagnostics/ornith-9b-memory-pressure-20261020.md)。
