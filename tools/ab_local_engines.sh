@@ -146,8 +146,7 @@ for tgt, rs in by_arm.items():
     print(f'--- {tgt}: {len(rs)} 条')
     endings = collections.Counter(str(r.get('agent_ending'))[:60] for r in rs)
     turns = [r.get('turns') for r in rs if isinstance(r.get('turns'), int)]
-    patches = sum(1 for r in rs if (r.get('diff') or r.get('patch') or '').strip()
-                  or r.get('has_patch'))
+    patches = sum(1 for r in rs if (r.get('patch_path') or '').strip())
     print(f'    agent_ending: {dict(endings)}')
     if turns:
         print(f'    turns: mean={sum(turns)/len(turns):.1f} max={max(turns)}')
