@@ -441,6 +441,23 @@ git commit --no-verify               # 绕过所有钩子
 > 参数取舍：`--persistent-cache` 保留（有界 16G + writes 512M，比关掉快 ~10%，11-04 事故根因是无界缓存）；
 > `--max-memory 28G`（30G 实测无收益，且 256K ctx 下是 11-07 OOM 配置）。
 
+> **本地模型上下文上限（2026-11-07 核对：原生 / 配置 / 实测可用 三者分开看）**
+>
+> | 模型 | 原生 `max_position_embeddings` | conf 配置 | 本机实测可用（28G 档） |
+> |---|---|---|---|
+> | Qwen3.8-27B（Splash） | 262,144 | `--max-context 256K` | **~105–130K tok**（13/53/106K 干净；211K → `denied 37`、Metal 25.2/28G） |
+> | Qwen3.6-35B-A3B-OptiQ（Splash） | 262,144 | `--max-context 256K` | 55K 已验证，更长待测 |
+> | Qwen3.6-35B-A3B-4bit（kapitsa） | 262,144 | `KAPITSA_CTX=262144` | 未测 |
+> | Clover-35B-A3B（kapitsa，块扩散） | **131,072** | `KAPITSA_CTX=131072` | 原生 128K |
+> | Ornith-1.5-9B（rapid-mlx） | 262,144 | `--context-length 262144` | 未测 |
+> | Ornith-1.5-35B-A3B / oQ4e-mtp（rapid-mlx） | 262,144 | `--context-length 262144` | 未测 |
+>
+> **三个口径别混用**：① 原生 = 模型训练上限；② conf 配置 = 引擎上限声明（Splash `--max-context` /
+> kapitsa `KAPITSA_CTX` / rapid-mlx `--context-length`）；③ **实测可用 = 受 KV/内存约束的真实上限**，
+> 27B 在 28G 下只有 ~105–130K tok，256K 只是声明值。rapid-mlx 系此前未写 `--context-length`，会按内存
+> fitted 出不同窗口 ⇒ 2026-11-07 三个 ornith conf 已补齐为 262144（行为确定化）。
+> 长上下文成本集中在**首次 prefill**（27B：551→387→252→189 tok/s 随长度衰减）；命中前缀后热 TTFT 仅 0.1–0.3s。
+
 > **代理侧会话缓存的退出机制**（2026-11-04，`session_cache.py`）：`_SESSION_LAST_MESSAGES`（每会话一份整份消息快照）
 > / `_LOOP_SESSION_STATE` / `_SESSION_REQUEST_COUNT` 三表由 `PROXY_SESSION_CACHE_TTL_S`（默认 3600s）、
 > `PROXY_SESSION_CACHE_MAX_ENTRIES`（1000）、`PROXY_SESSION_CACHE_MAX_CHARS`（32M，只限总字符不只限条数）三重约束，
