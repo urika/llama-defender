@@ -434,6 +434,13 @@ git commit --no-verify               # 绕过所有钩子
 最常用速查：压缩档 `PROXY_COMPRESSION_PROFILE=balanced`（默认）| `aggressive`（长上下文）| `conservative`（质量敏感）；
 本地并发恒 `PROXY_MAX_CONCURRENT=1`（48GB OOM 红线）；批期红线见 §8 与 `docs/05-operations-changelog/` runbook。
 
+> **27B 档（`splash-qwen38-27b-mlx`）使用定位（2026-11-07 A/B 实测）**：适合**质量优先的中短输出/代码**
+> （质量门 95.2%，全模型最高）。**不要用"中文长文 1024-tok"这类负载判断它的好坏** —— 那种文本草稿接受率只有
+> ~2.1 tok/cycle，天花板 ~29 tok/s（28G+有界 persistent-cache 实测 27.2，历史中位 28.3/28.9）；而真实 agentic
+> 编码流量（35K 缓存上下文、3.7–5.8 tok/cycle）可到 **40–64 tok/s**。长文/大批量走 35B-A3B（日志中位 107.9 tok/s）。
+> 参数取舍：`--persistent-cache` 保留（有界 16G + writes 512M，比关掉快 ~10%，11-04 事故根因是无界缓存）；
+> `--max-memory 28G`（30G 实测无收益，且 256K ctx 下是 11-07 OOM 配置）。
+
 > **代理侧会话缓存的退出机制**（2026-11-04，`session_cache.py`）：`_SESSION_LAST_MESSAGES`（每会话一份整份消息快照）
 > / `_LOOP_SESSION_STATE` / `_SESSION_REQUEST_COUNT` 三表由 `PROXY_SESSION_CACHE_TTL_S`（默认 3600s）、
 > `PROXY_SESSION_CACHE_MAX_ENTRIES`（1000）、`PROXY_SESSION_CACHE_MAX_CHARS`（32M，只限总字符不只限条数）三重约束，
