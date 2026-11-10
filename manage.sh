@@ -617,6 +617,7 @@ _wait_for_ready() {
 # 启动 llama-server
 # ============================================================
 _start_llama_server() {
+    _scrub_batch_env
     _check_port "$LLAMA_PORT" || return 1
 
     info "启动 llama-server (${LLAMA_SERVER_BIN:-llama-server})..."
@@ -687,6 +688,7 @@ _start_llama_server() {
 # Kapitsa 默认忽略请求里的 model 字段（--allow-switch 才认）——代理侧 MODEL_NAME
 # 仅作归因展示，不影响实际加载的模型。
 _start_kapitsa() {
+    _scrub_batch_env
     _check_port "$LLAMA_PORT" || return 1
     local bin="${KAPITSA_BIN:-kapitsa}"
     if ! command -v "$bin" >/dev/null 2>&1; then
@@ -718,7 +720,8 @@ _start_kapitsa() {
 # ============================================================
 # 启动 Rapid-MLX
 # ============================================================
-_start_rapid_mlx() {    _check_port "$LLAMA_PORT" || return 1
+_start_rapid_mlx() {    _scrub_batch_env
+    _check_port "$LLAMA_PORT" || return 1
 
     # DEF-006: GPU 内存安全检查 — 防止 kernel panic
     if [[ -n "${RAPID_MLX_EXTRA_ARGS:-}" ]]; then
@@ -825,6 +828,7 @@ _start_rapid_mlx() {    _check_port "$LLAMA_PORT" || return 1
 # 启动 dflash-mlx (DFlash 投机解码推理服务, Apple Silicon)
 # ============================================================
 _start_dflash_mlx() {
+    _scrub_batch_env
     _check_port "$LLAMA_PORT" || return 1
 
     local bin="${DFLASH_BIN:-./.venv-dflash/bin/dflash}"
@@ -913,7 +917,18 @@ _reap_splash_orphans() {
     return 0
 }
 
+_scrub_batch_env() {
+    # 引擎/代理进程不得携带 swe-eval 批归属 env（2026-11-10 L-130 35B 块 16:40 事故根因）：
+    # stack-reset 链从驱动/run_agent 继承 SWE_EXP_ID/SWE_EXP_DRIVER_PID → nohup 引擎
+    # 带标记被 launchd 收养（PPID=1）→ 驱动墙钟树杀的二遍 PID-1 孤孙清扫按 env 归属
+    # （swe-eval exp.py _kill_run_tree L-57 判据）把引擎误判为本批进程并 SIGTERM
+    # （实证 16:40 seq=40 墙杀连带 killed=[...,37339]，引擎停止后无自动拉回、烧 13 槽）。
+    # 引擎不是批跑进程；unset 后再 exec，子进程 env 不再携带（nohup 只隔断 HUP）。
+    unset SWE_EXP_ID SWE_EXP_DRIVER_PID
+}
+
 _start_splash() {
+    _scrub_batch_env
     # 先清孤儿再查端口：孤儿可能已不监听端口、但仍占着 Metal 内存
     if [[ "$LLAMA_BACKEND" == "splash" ]]; then _reap_splash_orphans; fi
     _check_port "$LLAMA_PORT" || return 1
@@ -952,6 +967,7 @@ _start_splash() {
 # 启动 MLX-VLM (Vision Language Model 推理服务)
 # ============================================================
 _start_mlx_vlm() {
+    _scrub_batch_env
     _check_port "$LLAMA_PORT" || return 1
 
     # 确定二进制
@@ -1017,6 +1033,7 @@ _start_mlx_vlm() {
 # 启动代理
 # ============================================================
 _start_proxy() {
+    _scrub_batch_env
     local proxy_pid
     if proxy_pid=$(_get_proxy_pid 2>/dev/null); then
         # 已有代理进程，额外验证端口是否真的有服务响应
