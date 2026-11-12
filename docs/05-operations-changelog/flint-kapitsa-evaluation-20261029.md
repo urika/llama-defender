@@ -329,3 +329,41 @@ curl -sI --max-time 10 "https://huggingface.co/RecursiveSI/flint-int4/resolve/ma
 | 1024 tok | 79.1 tok/s |
 
 **判读**：草稿虽通，但 32.3% 的低接受率使 Splash 路线只有 ~79 tok/s，**低于 Kapitsa + MTP/KFlash 的 147-150 tok/s**，更低于现产 optiq 35B 的 131-170。Flint 仍**不采纳为生产**；若未来重启 Flint 评估，最快路径仍是 Kapitsa（MTP head + KFlash），Splash 仅作备选。另：模型 API id 在本机为 `unsloth/flint-GGUF`（用 `--model` 值，不是别名），冒烟时勿用 `flint`。
+
+---
+
+## 八、第五形态补测：Splash 1.5.0 + Flint UD-Q4_K_XL + 官方 DFlash2（2026-11-12）
+
+> 队列任务 `splash-upgrade-flint-1104`（s-20261112-splash-flint 执行）。10-29 评估时 Splash 1.5.0
+> 家族表已为 Flint 声明官方草稿仓（§316 订正），本次补上「Flint+DFlash2」这个缺失形态，
+> 闭合「预期 250+ tok/s」的悬置预期。**判定：两门皆败，Flint 退出生产候选，结论与 10-29 一致。**
+
+| 指标 | **Flint UD-Q4_K_XL@Splash1.5.0+DFlash2** | 现产 optiq-35B@Splash（§28.9） | 判定 |
+|---|---|---|---|
+| 质量门 v3（62 条） | **FAIL 90.3%（56/62）**，summary 4/7 | PASS 93.5% | ✗ 差 3.2pp |
+| 代码 decode | **144–190 tok/s**（三跑带） | 264.8 tok/s | ✗ |
+| 散文 decode | 69–80 tok/s | 117.0 tok/s | ✗ |
+| 16K 冷 TTFT / prefill | 20.2s / 1,641 tok/s | 8.61s / 2,312 | ✗ |
+| 32K 冷 TTFT / prefill | 37.5s / 1,766 tok/s | 12.67s / 3,139 | ✗ |
+| 热 TTFT | 0.12–0.15s | 0.10–0.11s | ≈ |
+| 内存 | 25.05GB（包）+草稿 0.8GB | 24.4GB | 无优势 |
+| DFlash2 接受率 | ~52%（1350/2560，`splash_accepted_draft_tokens_total`） | — | 生效但不足 |
+
+**执行要点与坑**：
+1. 模型包被 10-29 后的清理删除，重下 `unsloth/flint-GGUF` UD-Q4_K_XL（23.33GiB，`tools/dl_parallel_hf.py`
+   走 hf-mirror，19.5MiB/s 零失败）；草稿仓 `incoai/Flint-DFlash2`（768MB）同法预下。
+2. **思考无法关闭（模板固有）**：`chat_template_kwargs.enable_thinking=false`、请求级
+   `reasoning_effort=off`（非法枚举被拒）、引擎 `--default-reasoning-effort none` 全部无效——
+   Flint 思考必发生且 `--thinking-token-budget` 封顶**不被执行**（C01 单例 3072 预算全烧 reasoning
+   5329 字，与 §三·五 R5 死循环同病理）。质量门取**最可达口径**＝生产同款 effort low + 内容预算
+   1536：83.9%（纯伪影）→ **90.3%**。三败例中 C01/C07 为不收敛思考烧穿，C03 为真失手。
+3. **两门皆败的结构性原因**：接受率 ~52% 只带来 ~1.3× 抬升（Flint 无草稿基线 145 → 190），
+   距 250+ 预期差 25%；且 base 质量（90.3%）天花板低于现产。**「加官方草稿」未改变 10-29 结论，
+   反而补齐了对比闭环**：同引擎下 Flint 全轴劣于 optiq-35B，加 48GB 内存互斥（25GB+24.4GB 不可共存），
+   Flint 无任何生产生态位。
+4. 产物：`logs/knowledge_gate/gate-20261112-160452.json`（最终口径）、
+   `gate-20261112-155309.json`（伪影口径留档）、`logs/baselines/flint-udq4xl-splash15-20261112.json`
+   （吞吐+ladder）、`tools/flint_thpt_probe.py`（§28.9 同口径探针）。
+5. Splash 1.5.0 升级面核验：brew 1.5.0 为在跑引擎二进制（Cellar 路径实证），加载 2.2s/M5 kernel、
+   `splash_accepted_draft_tokens_total` 等 1.5.0 metrics 在役——**升级部分视为已验收**（11-05
+   thinking-tune 批已在 1.5.0 跑过兼容门）。
