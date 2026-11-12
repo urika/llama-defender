@@ -141,3 +141,22 @@ tools/clover_eval_gates.sh --wait-pack
   `~/models/.partial/clover-35b-a3b-4bit`（18GB，可删）；
 - 报告：`logs/knowledge_gate/gate-20261106-203723.json`；KFlash 预算标定
   `~/.cache/kapitsa/kflash/clover-35b-a3b-4bit-dflash2-b4-Apple_M5_Pro.json`。
+
+---
+
+## 八、队列口径终判（2026-11-12，clover-eval-1101 收口）
+
+> §七 四门用的是门工具内部线（overall≥0.75＋分类线）；本节按**队列生产候选线**终判。
+> 执行=s-20261112-clover-eval；引擎 kapitsa 0.2.28＋clover 4bit 包（盘上 19GB 未动）。
+
+| 队列门 | 判据 | 读数 | 判定 |
+|---|---|---|---|
+| ① 代理 tool_calls＋真实 round-trip | 7/7＋双跳 | **当日新测 PASS**：proxy :4000→:8081(clover) 第一跳合法 `tool_use`（create_ticket，参数正确，stop_reason=tool_use）；第二跳正确消费 `tool_result`→end_turn 汇总 | ✓（优于 §七 内部直连 tool_call 6/7——代理纪律化提示下工具纪律成立） |
+| ② 质量门 v3 ≥ 现产 93.5% | 62 条 | **91.9%（57/62）**——当日复跑与 §七（11-06）逐位一致（确定性复现零漂移）；内部线 PASS，**队列线差 1.6pp** | ✗ |
+| ③ 32-token 块粒度 TTFT/流式 | — | 未测（②已判死即 moot；注记：11-06 的 decode 133.5 tok/s 系 KFlash 模式，diffusion 模式从未实测） | moot |
+| ④ 40K+ 会话缓存/墙钟 | — | 未测（同上 moot） | moot |
+
+**终判：AND 门控下门② FAIL ⇒ Clover 不作生产候选、亦不进批跑吞吐档（队列语义「全过仅作批跑吞吐档」）；现产保持 splash-optiq 不变。**
+门①的通过是正面资产：**代理接入面已验证通畅**（含 thinking 块形态），未来模型质量达标即可低成本接入。
+
+运维注记：`manage.sh switch` 只换 conf，**在跑引擎不换**——`start-backend` 幂等跳过在跑进程（本次实证：conf 已是 splash 而进程仍 kapitsa），真切换必须 `stop-backend`→`start-backend`。
