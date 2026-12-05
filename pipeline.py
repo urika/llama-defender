@@ -14,6 +14,7 @@ Usage:
     pipeline.run(ctx)
 """
 import collections
+import contextlib
 import hashlib
 import io
 import json
@@ -4220,6 +4221,32 @@ class BackendDispatcher(PipelineStage):
         self._input_tokens = 0
         self._output_tokens = 0
         self._dispatch_latency_ms = 0.0
+        self._queue_wait_ms = 0.0
+
+    # 闸门等待超过该阈值才打日志（ms）——避免高并发时刷屏
+    _QUEUE_WAIT_LOG_THRESHOLD_MS = 500
+
+    @contextlib.contextmanager
+    def _gate(self, lock):
+        """获取并发闸门并记录排队时长（2026-12-05 新增）。
+
+        原先 `with lock:` 把"等闸门"与"后端推理"混在一起，指标里看不出排队
+        成本。多子代理并发 + PROXY_MAX_CONCURRENT=1 时，闸门等待往往占总
+        时延的 85%+（实测 14.5s / 30.7s，而真实后端耗时仅 1.0–1.5s），
+        必须在指标里单独暴露（queue_wait_ms）。
+        """
+        t0 = time.monotonic()
+        lock.acquire()
+        wait_ms = (time.monotonic() - t0) * 1000
+        if wait_ms > self._queue_wait_ms:
+            self._queue_wait_ms = wait_ms
+        if wait_ms >= self._QUEUE_WAIT_LOG_THRESHOLD_MS:
+            log("  -> [queue_wait] %.0fms waited for the backend concurrency gate "
+                "(PROXY_MAX_CONCURRENT=%s)" % (wait_ms, _ps.PROXY_MAX_CONCURRENT))
+        try:
+            yield
+        finally:
+            lock.release()
 
     def _effective_backend_timeout(self, ctx, proactive=True):
         """Backend socket timeout in seconds.
@@ -4413,6 +4440,7 @@ class BackendDispatcher(PipelineStage):
         self._input_tokens = 0
         self._output_tokens = 0
         self._dispatch_latency_ms = 0.0
+        self._queue_wait_ms = 0.0
 
         # Resolve catalog-driven cloud candidates (primary + fallback chain).
         candidates = self._cloud_candidates(ctx) if target == 'cloud' else []
@@ -4558,12 +4586,12 @@ class BackendDispatcher(PipelineStage):
                         log(f"  -> Forwarding to {cand['base_url']}/v1/messages "
                             f"(cloud, anthropic protocol, provider={cand['provider']}, "
                             f"model={cand['model']})")
-                        with cand["lock"]:
+                        with self._gate(cand["lock"]):
                             self._do_dispatch_anthropic(ctx, cand)
                     else:
                         log(f"  -> Forwarding to {cand['base_url']}/chat/completions "
                             f"(cloud, provider={cand['provider']}, model={cand['model']})")
-                        with cand["lock"]:
+                        with self._gate(cand["lock"]):
                             self._do_dispatch(ctx, cand["base_url"], cand["api_key"])
                     _ps._record_provider_success(cand["provider"])
                     return ctx
@@ -4654,7 +4682,7 @@ class BackendDispatcher(PipelineStage):
                     log(f"  -> Detected repairable format error, attempting message repair + cloud retry")
                     if self._repair_openai_messages(ctx):
                         try:
-                            with cand["lock"]:
+                            with self._gate(cand["lock"]):
                                 self._do_dispatch(ctx, cand["base_url"], cand["api_key"])
                             log(f"  <- Cloud retry succeeded after message repair")
                             _ps._record_provider_success(cand["provider"])
@@ -4695,7 +4723,7 @@ class BackendDispatcher(PipelineStage):
                 ctx.openai_body["model"] = _ps.MODEL_NAME
             try:
                 _lb, _lk, _ll = self._resolve_local_target(ctx)
-                with _ll:
+                with self._gate(_ll):
                     self._do_dispatch(ctx, _lb, _lk)
             except (urllib.error.HTTPError, urllib.error.URLError) as ue:
                 # Local backend is also down — surface the original cloud error
@@ -4715,7 +4743,7 @@ class BackendDispatcher(PipelineStage):
             log(f"  -> Forwarding to {base_url}/chat/completions (local)"
                 + (f" engine={getattr(ctx, '_route_local_model', '')}" if getattr(ctx, '_route_local_model', '') else ""))
             try:
-                with _ll:
+                with self._gate(_ll):
                     self._do_dispatch(ctx, base_url, api_key)
                 # H_BE shadow 探针（hbe_probe.py，只测不动）：成功本地响应后
                 # 异步采样信念熵落盘 logs/diag/hbe.jsonl；fail-open，默认关。
@@ -4797,10 +4825,10 @@ class BackendDispatcher(PipelineStage):
                     self._set_route_headers(ctx)
                     try:
                         if _fb.get("protocol") == "anthropic":
-                            with _fb["lock"]:
+                            with self._gate(_fb["lock"]):
                                 self._do_dispatch_anthropic(ctx, _fb)
                         else:
-                            with _fb["lock"]:
+                            with self._gate(_fb["lock"]):
                                 self._do_dispatch(ctx, _fb["base_url"], _fb["api_key"])
                         _ps._record_provider_success(_fb["provider"])
                         return ctx
@@ -5501,6 +5529,9 @@ class BackendDispatcher(PipelineStage):
             "input_tokens": self._input_tokens,
             "output_tokens": self._output_tokens,
             "dispatch_latency_ms": round(getattr(self, '_dispatch_latency_ms', 0.0), 1),
+            # 闸门等待（排队）耗时：与 dispatch_latency_ms（真实后端耗时）互补，
+            # 两者之和≈客户端感知的后端阶段时延（2026-12-05 新增）。
+            "queue_wait_ms": round(getattr(self, '_queue_wait_ms', 0.0), 1),
             "input_chars_bucket": _char_bucket(ctx.total_chars),
             "client_type": ctx.client_type,
         }

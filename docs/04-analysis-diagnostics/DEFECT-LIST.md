@@ -2,6 +2,9 @@
 
 > **生成日期**: 2026-06-06  
 > **最后更新**: 2026-07-12 (全量修复: 27 已修复/1 部分修复/2 设计限制; 新增 DEF-203/207/208/209/210/303/304 修复; P0+P1 代码缺口审计修复; 生产验证 20/20 请求成功 0% 错误率; 性能基线已建立)
+> **2026-11-10 追加**: DEF-332（Splash 28G 内存账本自节流 ⇒ 长上下文批 denied 计数爆炸，P2，登记待排期）
+> **2026-11-21 追加**: DEF-333（`CONFIG_AUTOSTART_AUX=""` 因 `:-` 语义失效、置空无法关闭辅助引擎自启，P2，已修复）
+> **2026-12-05 追加**: DEF-334（OpenCode 会话头未识别 ⇒ 主 agent 与子代理塌缩成同一会话 key，**P0**，已修复）/ DEF-335（dedup 无 session 维度 ⇒ 跨会话同 body 互杀 429，P1，已修复）/ DEF-336（`_adjust_concurrency` 重建错对象 ⇒ 动态并发对真实闸门不生效，P1，已修复）/ DEF-337（指标缺闸门等待分量 ⇒ TTFT 系统性低报，P2，已修复）/ DEF-338（RESCUE 把「思考耗尽截断」误判为空转 ⇒ 无谓整请求重派，P2，已修复）/ DEF-339（`KAPITSA_SLOTS=2` 与 `PROXY_MAX_CONCURRENT=1` 配对错位，P1，已修复）
 > **数据来源**: 
 > - `logs/anthropic_proxy.log` (66 MB, 178K+ 条目)
 > - `logs/llama-server.log` (8.4 MB, rapid-mlx 后端日志)
@@ -622,6 +625,104 @@
 | **影响面** | ① 每次单测（含每次 pre-commit）向在跑的引擎打 **25 个真请求 + ~30 个探活请求** → 污染批期的引擎负载/前缀缓存/指标面（与同期的 KV 累积、TTFT 恶化叠加）；② 后端错误日志被刷爆；③ 隐患：本地失败会走 `PROXY_ROUTE_FALLBACK_ENABLED`（默认 **true**）的云端回退 —— 若开发者 shell 里有 `PROXY_CLOUD_API_KEY`，单测会发出**付费**云请求（本次环境无 key，未实际产生费用，但风险存在）。 |
 | **修复（2026-11-04）** | ① `test/lib/config_sentinel.py` 增第二道哨兵 `LiveBackendGuard`：拦截所有回环地址的 `urlopen` → 就地抛错（助手退回规则压缩，**用例语义不变**）+ 记录肇事调用点；套件结束报出清单并**让整层失败** —— 把“单测不得触网”从注释约定变成硬门。② 补齐 mock：`test_proxy_fallback.py`（3 个类）、`test_compression_result.py`、`test_admin_server.py`（模块级拦探针）、`test_model_registry.py`（状态 JSON 探针）、`test_payload_limit.py`（仅“未超限”用例把 dispatch 置空 —— 体积闸在 413 用例里已单独覆盖，故只在该例打补丁，避免连 413 判定一起抹掉）。 |
 | **验收（2026-11-04）** | `bash test/run_tests.sh --unit` → **2222 passed**（skipped=11，config sentinel 零漂移 ✓）；单测期间后端 `model_not_found` 增量 **0**（此前每次 +25）；UNIT-GUARD 命中 **0**；signature / snapshot 全绿。 |
+
+### DEF-332: Splash 28G 内存账本自节流 ⇒ 长上下文批 `denied_reservations` 计数爆炸、TTFT 长尾恶化、周期性 stack-reset（P2） — 🔴 登记待排期（2026-11-10）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | 长上下文批期 `/metrics` 的 `splash_memory_denied_reservations_total` 以 **+5.5–6.2 万/小时**增长（监控侧早已记录单分钟可 +350 的突发特性）；`memory_pressure=warning` 常态化；KV 页接近饱和（现场 `allocated=2048 / active=1957 / cache=1956`，缓存占 95.5%）；TTFT **p95 由 ~8s 抬到 ~35s**；并持续触发 **stack-reset**（SSD 配额 99% + denied>0 即触发，2h 节流），每次约 **18s 冷启动空窗**。 |
+| **现场读数（2026-11-10）** | `memory_current = 22.86 GB`（批期峰值 24.3 GB）/ `memory_limit = 28.00 GiB (30064771072)` ⇒ **headroom 5.1–5.7 GB**；`denied_reservations_total = 463`（新引擎起步数分钟量级）；swap **0 MB**；`state=healthy / ready=true`，**服务不中断**。 |
+| **口径纠正（重要）** | 排查中「conf 上下文 128K vs CLI 256K」的说法**不成立**：`SPLASH_EXTRA_ARGS` 明确含 **`--max-context 256K`**，`/v1/models` 对外报 **262144**；`manage.sh status` 打印的 `LLAMA_CTX=131072` 是 `backend_strategy` 的**派生展示值，不是引擎口径**。真正的错配是：**声明窗口 256K vs 28G 预算下的有效 KV 容量（约 9GB）**——conf 第 74–75 行已预警「`--max-memory` 可能下调实际可用 max-context」。因此「对齐 ctx」应理解为**容量准入对齐**，而非简单改一个数字。 |
+| **处置（2026-11-10，本仓已做）** | 口径已统一：`configs/splash-qwen36-35b-optiq.conf` 显式加 **`LLAMA_CTX=262144`**，并在 `proxy_config.CONFIG_REGISTRY` 注册该键（此前只有 manage.sh 默认值、未登记，config-lint 会报 unregistered）。现状核实：引擎启动行本就是 `--max-context=262144`、`/v1/models` 报 262144、`serve-native` 收 262144 ⇒ **引擎无需重启**（批期正在跑 `run_agent.py --target llama-defender-splash35`，禁止重启）。验收：`config-lint` OK / `manage.sh current` 显示 262144 / unit **2240 passed** / snapshot 57 全绿 / trace 全绿。**①②③ 三条根治方向仍未实施**——本处置只消除"口径被误读为 128K"，不改变有效 KV 预算。 |
+| **触发条件** | ① 35B-OptiQ 权重常驻 ~18.7 GB（MoE 专家层），28G 硬顶下留给 KV/state 仅 ~9 GB；② 负载为长上下文（会话 p50 ~120K、max ~510K）；③ 每个长槽为 KV 申请新页 → 账本顶顶 → 引擎**拒绝预留 → 驱逐旧页 → 重算/降缓存**顶住，每次拒绝 +1 denied。 |
+| **与 2026-11-07 真事故的区别（判读红线）** | 11-07：headroom **0.05 GB（耗尽）**、swap **27.7/28.7 GB 近满**、形态为宿主内存真耗尽 → **引擎 server_shutdown**；本次：headroom **4.4–5.1 GB**、swap **0**、形态为**引擎自身上限内的自节流**，服务与判定均不中断。**不得把本次当作 11-07 同类事故处理，也不得据此单次现象改引擎参数**（沿用 `memory-ledger-arbitration-20261029.md` 的纪律）。 |
+| **影响面** | ① 压力窗内交互体验恶化（TTFT p95 ~35s）；② 周期性 stack-reset 造成 ~18s 空窗；③ 监控噪声——denied 是**突发型累计计数**，按小时差分判读会放大成"爆炸"假象。**不影响批的正确性**：槽位均正常出判定。 |
+| **根因** | ① **容量声明与有效预算不对齐**：对外 256K/262144，实际 KV 只能支撑远小于此的窗口，agent 侧按声明值规划长上下文；② **28G 硬顶**在 18.7G 权重下挤压 KV；③ **KV 配额/驱逐粒度**未针对长上下文批调优（缓存 95% 饱和 + 搬页 189 次）。 |
+| **修复方向（未实施，需对端仓排期）** | ① **容量准入对齐（最便宜的一刀）**：按引擎实测可用上下文（可用 `--max-memory` 预算反算，而非声明 256K）向批臂下发 ctx，或在代理侧对超预算请求做准入/分槽；注意改臂 env = **改测量协议，须下批生效**；② **28G 顶重新评估**：抬高有回退到 11-07 真耗尽的风险（宿主 48GB + 权重 18.7GB），需多批数据支撑，禁止拍脑袋；③ **KV/驱逐策略调优**：cache 配额、驱逐粒度、hybrid cache entries 等，需对端仓实验支撑。 |
+| **监控口径建议** | 告警不要用「denied 小时差分」，改为三条件组合：`memory_pressure=warning` 持续 + denied **分钟窗口**增速超阈 + `ttft_p95 > 15s`；三者同时成立才升级告警，避免把自节流误报为故障。 |
+| **判读约定（swe-eval 侧）** | 压力窗内的 TTFT 恶化作为**已知噪声分层**，不纳入本批判定；跨批比较时需剔除 stack-reset 空窗附近样本。 |
+| **状态** | 🔴 **未修复 / 登记待排期**。本次仅完成现象确认、口径纠正与证据固化，未改任何引擎参数。 |
+| **数据源** | `GET :8081/metrics`（`splash_memory_denied_reservations_total` / `splash_memory_current_bytes` / `splash_memory_limit_bytes` / `splash_kv_pages_*` / `splash_ttft_p95_milliseconds`）、`logs/llama-server.log`、`configs/splash-qwen36-35b-optiq.conf`（L121 `SPLASH_EXTRA_ARGS`）、`GET :8081/v1/models`（`max_model_len`） |
+
+---
+
+### DEF-333: `CONFIG_AUTOSTART_AUX=""` 无法关闭辅助引擎自启（`:-` 把空值当未设置）（P2） — ✅ 已修复（2026-11-21）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | 在 conf 中显式写 `CONFIG_AUTOSTART_AUX=""`（注释也写明「置空关闭」）后，`manage.sh start/restart` 仍会自动拉起 `embedgemma2`；2026-11-21 07:32 的 `reset-backend-cache` 后同样被拉回，占用 Metal/CPU，与本轮「48GB 长上下文批需停辅助引擎」的处置相冲突。 |
+| **根因** | `manage.sh:_autostart_aux_engines` 用 `local list="${CONFIG_AUTOSTART_AUX:-embedgemma2}"`。Bash 的 `:-` 在变量**为空字符串**时也回落到默认值 ⇒ 置空被判为「未设置」⇒ 仍然启动。而注释与 AGENTS.md §4.1 的语义是「缺省 embedgemma2；置空关闭」。 |
+| **修复（2026-11-21）** | 改为 `local list="${CONFIG_AUTOSTART_AUX-embedgemma2}"`（`-` 只在**未设置**时取默认，空串保持为空）→ `[[ -z "$list" ]] && return 0` 生效；同步修正函数头注释，明确三态语义：未声明=缺省 embedgemma2 / 非空=启动清单 / 空串=关闭。 |
+| **验收（2026-11-21）** | `./manage.sh stop-aux embedgemma2` → `./manage.sh start`（后端已在运行，走 `_autostart_aux_engines` 分支）→ `:8083/health` 无响应、无 `llama-server-eg2` 进程 ⇒ 置空生效；`config-lint` 通过。 |
+| **影响面** | 内存纪律：48GB 机器上辅助引擎与主后端长上下文共存会加剧 Metal 争用与换页（实测 27B+99K+3 并发时 swap 4GB、decode 降至 12–25 tok/s）。修复后「置空」才真正可关闭。 |
+
+---
+
+### DEF-334: OpenCode 会话头未识别 ⇒ 主 agent 与全部子代理塌缩成同一个会话 key（P0） — ✅ 已修复（2026-12-05）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | OpenCode 客户端启动多个 subagent 后，代理侧 `/api/sessions` 只有一个会话条目；日志里主 agent 与每个子代理的请求全部标同一个 `[sess=cli_0274]`。实测 317 个 opencode 请求对应 **9 个逻辑会话**（4 个 `x-session-id`、2 个 parent），全部记在**同一个** key 下。 |
+| **根因** | 代理只认 `X-Claude-Code-Session-Id`（`anthropic_proxy.py` do_GET/do_POST）。OpenCode **不发**该头，发的是 `x-opencode-session-id` / `x-session-id` / `x-session-affinity` / `x-parent-session-id` —— 代理一个都不读 ⇒ 落到无头回退 `md5(ip:ua:date)` ⇒ 当天同 UA 的所有会话合并。该风险在 `llama-defender-integration-requirements.md` R14 已写明（「批跑 harness 必须显式发送该头」），但 OpenCode 侧不遵守。 |
+| **影响面** | 塌缩后的共享状态：`_SESSION_LAST_MESSAGES`（prefix 稳定性判定失真，日志实证 `Common prefix ratio: 0.00% (current=21 msgs, previous=23 msgs)` —— previous 来自别的子代理）、`_SESSION_REQUEST_COUNT`（9 会话合并计数 60→64）、`_LOOP_SESSION_STATE`（循环检测跑在合并历史上）、`_effective_session_tier`（一个子代理的 189K chars 把整个 key 顶成 `very_long`，抬高所有人的 loop/blocker 阈值）、`_SESSION_ROUTE_MAP`（route-force 跨会话生效）。 |
+| **修复（2026-12-05）** | 新增 `session_identity.py`：`resolve_session_key(headers, client_addr, now)` 按 `X-Claude-Code-Session-Id` → `x-opencode-session-id` → `x-session-id` → `md5(ip:ua:date)` 优先级解析，返回 `(key, key_source)`。第 1 级与第 4 级的**字面值**与历史完全一致（批跑 harness 依赖 `X-Claude-Code-Session-Id`；无头回退仍是 `cli_<md5[:8]>`），只有 2/3 级为新增客户端适配。`key_source` 新增 `opencode_header` / `generic_header` 两个取值并写入诊断台账。 |
+| **验收（2026-12-05）** | 代理重启后生产会话 key 由 `cli_0274` 变为 `ses_dbc4ed223ffeqsVRscgfe1WkPV`，`/api/sessions` 的 `key_source=opencode_header`；实测主代理 `ses_verify_main` 与子代理 `ses_verify_sub` 拿到不同 key 且并发正常。单测 `test/unit/test_subagent_concurrency.py` 9 例覆盖优先级、大小写不敏感、回退逐字节兼容。 |
+
+---
+
+### DEF-335: dedup key 无 session 维度 ⇒ 跨会话同 body 互杀 HTTP 429（P1） — ✅ 已修复（2026-12-05）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | 两个不同会话（典型：两个子代理拿到相同任务模板）在 2 秒内发出**逐字节相同**的请求体 → 后到的直接吃 `HTTP 429 {"type":"duplicate_request"}`，请求被静默丢弃。实测复现：2 个并发探针 1 个被 429 杀掉；**同样的两个请求直连后端全部正常**（证实纯代理层误杀）。 |
+| **根因** | `loop_detection._check_dedup(body_str)` 以 **body 的 md5** 为 key，且 `_DEDUP_CACHE` 全局生效、窗口 `PROXY_DEDUP_WINDOW=2` 秒 —— 与会话无关。同会话的客户端重试（dedup 的本意）与跨会话的同 body 请求被混为一谈。 |
+| **修复（2026-12-05）** | `_check_dedup(body_str, session_id="")`：带 session 时 key = `md5(session_id + "\x00" + body)`；不带 session 时保持原 md5（向后兼容，旧调用与既有单测语义不变）。调用点 `anthropic_proxy.py` 传入 `session_id=raw_sid`。 |
+| **验收（2026-12-05）** | 实测 2 个不同会话发逐字节相同 body → 两个请求**均成功**（此前一个 429）；同会话重复 body 仍被去重（单测覆盖）。 |
+
+---
+
+### DEF-336: `_adjust_concurrency` 重建了错误的对象 ⇒ 动态并发对真实闸门不生效（P1） — ✅ 已修复（2026-12-05）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | `PROXY_DYNAMIC_CONCURRENT_ENABLED=true`（min=1,max=4）已多年开放在 conf 里，但运行值恒为 1 —— 动态调节器把 `PROXY_MAX_CONCURRENT` 从 1 抬到 4，metrics 也显示 `current: 4`，而**真实闸门仍是容量 1**（并发从未真正放开），且 metrics 与实际不一致（谎报）。 |
+| **根因** | `_llama_lock` 经 `from proxy_state import *` 被**复制**到消费模块的命名空间（`anthropic_proxy`），而 `admin_server._adjust_concurrency` 只替换 `proxy_state._llama_lock` ⇒ 消费模块的副本仍指向旧对象。`reload_config.py` 虽有手工同步，但它 new 了**两个不同**的 Semaphore（proxy_state 一份、target_module 一份），同样不一致。 |
+| **修复（2026-12-05）** | 新增单一重建入口 `proxy_state.rebuild_llama_lock(new_max, extra_targets=())`：换新闸门对象 + 同步刷新**所有**已登记消费副本（`register_llama_lock_consumer()`）+ 同步 `PROXY_MAX_CONCURRENT` 上限值（两者必须一致，否则又成谎报）。`reload_config.py` 与 `admin_server._adjust_concurrency` 均改走该入口；`anthropic_proxy` 的 dispatcher 改用动态引用 `_ps._llama_lock`（不再用模块副本）。 |
+| **验收（2026-12-05）** | 生产 reload 实测 `[RELOAD] Semaphore rebuilt: 4 -> 2` 真实生效（修复前该重建对闸门无效）；单测覆盖消费副本刷新、extra_target 刷新、非法值拒绝、同尺寸幂等。 |
+
+---
+
+### DEF-337: 指标缺「闸门等待」分量 ⇒ TTFT 系统性低报（P2） — ✅ 已修复（2026-12-05）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | 生产 120 条 opencode 记录：TTFT p50=5.08s / p95=53.7s / max=165s，而**真实后端耗时只有 1.0–1.5s** —— 85–97% 的 TTFT 是**排队**，但指标里完全看不到。`ttft_ms` 只从「后端首个 SSE 字节」起算，`dispatch_latency_ms` 只覆盖后端调用本身，闸门等待落在两者的缝隙里。 |
+| **根因** | `pipeline.py` 里 `with _ll:` 把「等闸门」与「后端推理」合成一段，闸门获取时刻未被计量。 |
+| **修复（2026-12-05）** | 新增 `BackendDispatcher._gate(lock)` 上下文管理器（取代裸 `with lock:`），记录 `self._queue_wait_ms`（取多次中的最大值），并在 `output_metrics` 里输出 `queue_wait_ms`（与 `dispatch_latency_ms` 互补，两者之和≈客户端感知的后端阶段时延）；等待 ≥500ms 时打 `[queue_wait]` 日志行。 |
+| **验收（2026-12-05）** | 生产 metrics 实测出现 `queue_wait_ms`（例：4205ms / 4931ms），与"客户端 TTFT 高、后端耗时低"的现象吻合。 |
+
+---
+
+### DEF-338: RESCUE 把「思考耗尽截断」误判为「空转」⇒ 无谓整请求重派（P2） — ✅ 已修复（2026-12-05）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | 探针请求（max_tokens=120）实测：`output=120`（打满预算）、`text=0 chars`、`tools=0` → 代理判为 `idle` 并**整请求重派一次**（`[RESCUE] idle response intercepted (0 chars), re-dispatched`）。重派在并发闸门**持有期间**发生 ⇒ 闸门持有时间翻倍 ⇒ 其它会话被多阻塞一整轮生成。 |
+| **根因** | `_classify_rescue_response(total_text, has_tool_use)` 用「正文 ≤2 字符」判 `idle`，但 thinking 模型的 `reasoning_content` 走 thinking 块、**不计入** `total_text` ⇒ 「模型思考到预算耗尽被截断」与「模型真的空转(A3)」不可区分。注释声称「检测签名固定，零误报源」并不成立。 |
+| **修复（2026-12-05）** | 分类函数新增 `thinking_chars` 形参；流式路径累计 `total_thinking_chars`（无论是否发射 thinking 块都累计）。判定规则：模板空转短语（`No response requested.` 等固定签名）**仍然**判 `idle`；但「正文为空 + 有实质思考」判为**非** idle（截断型空正文），不再重派。 |
+| **验收（2026-12-05）** | 单测 6 例覆盖：空/空白/单句号无思考 → idle；空正文有思考 → 不重派；模板短语有思考 → 仍 idle；tool_use 响应 → 不分类；正常文本/raw-XML → 不变。 |
+
+---
+
+### DEF-339: `KAPITSA_SLOTS=2` 与 `PROXY_MAX_CONCURRENT=1` 配对错位 ⇒ 后端一半槽位闲置（P1） — ✅ 已修复（2026-12-05）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | `configs/kapitsa-qwen36-35b-4bit.conf` 明写 `KAPITSA_SLOTS=2`（注释：「与代理 `PROXY_MAX_CONCURRENT=2` 配套」），但运行值是 `PROXY_MAX_CONCURRENT=1` ⇒ 后端第二个 slot 永远闲置；实测直连后端 2 并发 wall=1.03s、parallelism=1.95（后端完全能并行），过代理则 req1 的 TTFT ≈ req0 的 total（严格串行）。 |
+| **修复（2026-12-05）** | conf 增设 `export PROXY_MAX_CONCURRENT=2`（与 `KAPITSA_SLOTS=2` 对齐）。同时增设 `export PROXY_DYNAMIC_CONCURRENT_MAX=2` —— 动态调节器不得把代理闸门抬到后端 slot 数之上：超出部分不会获得更多并行度，排队只是从代理层挪进后端（吞吐不变、排队耗时对代理不可见、`queue_wait_ms` 失真），且突破 AGENTS.md §8.1 的 48GB 红线。 |
+| **验收（2026-12-05）** | 代理重启日志 `Concurrency: 2`；metrics `dynamic_concurrent={"enabled":true,"current":2,"min":1,"max":2}`；实测过代理 2 并发 parallel=1.80–1.90（此前 req1 必须等 req0 跑完）。 |
+
+---
 
 ## 五、缺陷分布与统计
 

@@ -103,6 +103,24 @@ run_integration() {
     fi
   done
 
+  # 8091 仍被占用 ⇒ 占用者是**外部常驻服务**（典型：launchd 托管的常驻
+  # 进程，kill 后立即被拉起，kill 循环赢不了）⇒ mock backend 起不来 ⇒
+  # 用例假失败（Address already in use）。此时换一个空闲端口，通过
+  # MOCK_PORT 传给用它的用例（默认 8091 的两个）。
+  local mock_port=8091
+  if lsof -ti :8091 >/dev/null 2>&1; then
+    local _alt
+    for _alt in 8096 8097 8098 8099; do
+      if ! lsof -ti ":$_alt" >/dev/null 2>&1; then
+        mock_port="$_alt"
+        break
+      fi
+    done
+    if [[ "$mock_port" != "8091" ]]; then
+      warn "port 8091 held by an external service — using MOCK_PORT=$mock_port"
+    fi
+  fi
+
   local blocker_rc=0 loop_rc=0 cache_rc=0 memory_rc=0 status_rc=0
   local blocker_out loop_out cache_out memory_out status_out
 
@@ -188,7 +206,7 @@ run_integration() {
     fi
   fi
 
-  memory_out=$(bash "$SCRIPT_DIR/integration/test_memory_reject_integration.sh" 2>&1)
+  memory_out=$(MOCK_PORT="$mock_port" bash "$SCRIPT_DIR/integration/test_memory_reject_integration.sh" 2>&1)
   memory_rc=$?
   echo "$memory_out" | tail -25
   if [[ $memory_rc -ne 0 ]]; then
@@ -236,7 +254,7 @@ run_integration() {
     fi
   fi
 
-  ifc_out=$(bash "$SCRIPT_DIR/integration/test_ifc_manifest_integration.sh" 2>&1)
+  ifc_out=$(MOCK_PORT="$mock_port" bash "$SCRIPT_DIR/integration/test_ifc_manifest_integration.sh" 2>&1)
   ifc_rc=$?
   echo "$ifc_out" | tail -15
   if [[ $ifc_rc -ne 0 ]]; then

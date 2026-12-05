@@ -113,6 +113,9 @@ def _warn_diag(site, exc):
 import loop_detection
 from loop_detection import *
 
+import session_identity
+from session_identity import *
+
 import queue_manager
 
 import model_registry
@@ -369,6 +372,11 @@ _PID_PATH = os.path.join(_SCRIPT_DIR, "llama-server.pid")
 import admin_server
 from admin_server import *
 
+# 2026-12-05: 登记本模块为并发闸门的消费方——`from proxy_state import *`
+# 把 `_llama_lock` 复制到了本模块命名空间，proxy_state.rebuild_llama_lock()
+# 需要同步刷新这里的副本，动态并发/热重载才真正作用到闸门。
+_ps.register_llama_lock_consumer(sys.modules[__name__])
+
 
 from admin_server import *
 
@@ -602,18 +610,27 @@ _RESCUE_IDLE_PHRASES = {
 _RESCUE_RAW_TOOL_RE = re.compile(r"</tool_call>|<parameter=\w+>|</function>")
 
 
-def _classify_rescue_response(total_text, has_tool_use):
+def _classify_rescue_response(total_text, has_tool_use, thinking_chars=0):
     """纯文本响应坏模式分类：None=正常 / 'idle'=A3 空转 / 'raw_xml'=A1 漂移。
 
     仅对无任何工具调用的响应调用。空/近空（≤2 字符）与已知空转短语归
     idle；含 raw-XML 工具调用签名归 raw_xml。其余纯文本（正常任务总结）
     不拦。
+
+    thinking_chars>0（2026-12-05）：模型产出了实质思考，只是正文为空——
+    典型是 thinking 预算耗尽被截断。这既不是 A3 空转也不是协议漂移：重派
+    会把纠错消息追加到上下文，让第二次生成更长、更容易被截断，同时把并发
+    闸门的持有时间翻倍（实测一次重派 = 一次完整生成的额外成本）。故不再
+    判 idle，交由客户端按"思考已展示、正文为空"处理。
     """
     if has_tool_use:
         return None
     t = (total_text or "").strip()
-    if not t or len(t) <= 2 or t.lower() in _RESCUE_IDLE_PHRASES:
+    if t.lower() in _RESCUE_IDLE_PHRASES:
         return "idle"
+    if not t or len(t) <= 2:
+        # 有实质思考 → 截断型空正文（非空转），不重派
+        return None if thinking_chars > 0 else "idle"
     if _RESCUE_RAW_TOOL_RE.search(t):
         return "raw_xml"
     return None
@@ -789,11 +806,10 @@ class Handler(BaseHTTPRequestHandler):
         # sanitize_session_key 上限对齐)经 _log_ctx.session_key 下发引擎;
         # session_id 仅存 8 字符日志显示。截断时代同前缀会话共享引擎状态
         # (内容经前缀失配重建无损但缓存互扰, gate 实测教训②)。
-        raw_sid = self.headers.get("X-Claude-Code-Session-Id", "")[:64]
-        if not raw_sid:
-            client_addr = getattr(self, 'client_address', ('127.0.0.1', 0))
-            client_key = f"{client_addr[0]}:{self.headers.get('User-Agent', '')}:{datetime.now().strftime('%Y-%m-%d')}"
-            raw_sid = "cli_" + hashlib.md5(client_key.encode()).hexdigest()[:8]
+        # 2026-12-05: 会话身份解析收敛到 session_identity.resolve_session_key
+        # （新增 OpenCode 头适配；主 agent 与子代理不再塌缩成同一个 key）。
+        raw_sid, _sid_source = session_identity.resolve_session_key(
+            self.headers, getattr(self, 'client_address', ('127.0.0.1', 0)))
         _log_ctx.session_key = raw_sid
         _log_ctx.session_id = raw_sid[:8]
         try:
@@ -1001,7 +1017,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/task-context":
                 self._handle_task_context()
                 return
-            if _check_dedup(body):
+            # 2026-12-05: dedup key 加 session 维度（loop_detection._check_dedup）——
+            # 避免不同会话/子代理的同 body 请求互相吃 429。
+            if _check_dedup(body, session_id=raw_sid):
                 log(f"  -> Duplicate request detected (body hash match within {PROXY_DEDUP_WINDOW}s), skipping", level="WARN")
                 self._respond_json(
                     {"error": {"type": "duplicate_request", "message": "Duplicate request within dedup window"}},
@@ -1305,8 +1323,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         import diagnostics
                         diagnostics.begin_request(
-                            _req_id, raw_sid,
-                            "header" if self.headers.get("X-Claude-Code-Session-Id") else "fallback")
+                            _req_id, raw_sid, _sid_source)
                         mc = getattr(_metrics_ctx, 'mc', None)
                         if mc:
                             mc["request_id"] = _req_id
@@ -1560,7 +1577,9 @@ class Handler(BaseHTTPRequestHandler):
             ToolPairingRepair(),          # 19
             FormatConverter(),            # 20
             BackendDispatcher(            # 21
-                llama_lock=_llama_lock,
+                # 2026-12-05: 取 _ps._llama_lock（动态引用）而非模块内副本——
+                # 保证动态并发/热重载重建闸门后立即生效（原先副本指向旧对象）。
+                llama_lock=_ps._llama_lock,
                 cloud_lock=_ps._cloud_lock,
                 handler=self,
             ),
@@ -1762,6 +1781,10 @@ class Handler(BaseHTTPRequestHandler):
         model_name = anthropic_body.get("model", "claude-3-5-sonnet-20241022")
         msg_id = f"msg_{os.urandom(8).hex()}"
         total_text = ""
+        # 2026-12-05: 思考内容累计字数（仅用于 RESCUE 分类判定）。
+        # 模型的 reasoning_content 走 thinking 块，不计入 total_text → 正文为空
+        # 时无法区分"真的空转(A3)"与"思考耗尽预算被截断"这两种截然不同的情形。
+        total_thinking_chars = 0
         tool_calls_buffer = {}
         input_tokens = 0
         output_tokens = 0
@@ -1825,9 +1848,15 @@ class Handler(BaseHTTPRequestHandler):
 
             2026-10-21: 后端的 reasoning_content 走这里，不再并入 text 增量
             （旧路径把思考当正文发，客户端无法区分，截断时还会冒充答案）。
+
+            2026-12-05: 无论是否发射 thinking 块都累计字数——RESCUE 分类需要
+            知道"模型是否真的思考过"（正文为空时区分空转 vs 思考耗尽截断）。
             """
-            nonlocal _thinking_idx, _next_block_idx
-            if not t or not _emit_thinking:
+            nonlocal _thinking_idx, _next_block_idx, total_thinking_chars
+            if not t:
+                return
+            total_thinking_chars += len(t)
+            if not _emit_thinking:
                 return
             try:
                 if _thinking_idx is None:
@@ -2190,7 +2219,8 @@ class Handler(BaseHTTPRequestHandler):
                 and (tool_calls_buffer or content_tools_pending)):
             _flush_pending_text()  # 正常 agent 轮(有工具): 补发缓冲文本
         _rescue_kind = (
-            _classify_rescue_response(total_text, bool(tool_calls_buffer or content_tools_pending))
+            _classify_rescue_response(total_text, bool(tool_calls_buffer or content_tools_pending),
+                                      thinking_chars=total_thinking_chars)
             if _rescue_on else None)
         if _rescue_kind:
             _dispatch = getattr(self, '_micro_recall_dispatch', None)

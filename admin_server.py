@@ -683,8 +683,12 @@ def _adjust_concurrency():
         elif p95 < _ps.PROXY_DYNAMIC_CONCURRENT_LATENCY_P95_MS / 2 and error_rate == 0.0:
             new_max = min(_ps.PROXY_DYNAMIC_CONCURRENT_MAX, current + 1)
         if new_max != current:
-            _ps.PROXY_MAX_CONCURRENT = new_max
-            _ps._llama_lock = threading.Semaphore(new_max)
+            # 2026-12-05: 走 proxy_state.rebuild_llama_lock()——原先这里只换
+            # proxy_state._llama_lock，而消费模块（anthropic_proxy，经
+            # `from proxy_state import *` 复制了副本）仍持有旧对象 → 真实闸门
+            # 并未放宽，metrics 却显示新上限（谎报）。单一入口后闸门与
+            # 上限值在所有消费点一致生效。
+            _ps.rebuild_llama_lock(new_max)
             _log(f"[DYNAMIC_CONCURRENT] adjusted {current} -> {new_max} (p95={p95:.0f}ms, error_rate={error_rate:.2f})")
             return {"adjusted": True, "previous": current, "current": new_max, "p95": p95, "error_rate": error_rate}
         return {"adjusted": False, "current": current, "p95": p95, "error_rate": error_rate}

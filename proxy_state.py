@@ -98,6 +98,66 @@ def _default(env_key, cloud_val, local_val):
 
 PROXY_MAX_CONCURRENT = int(os.environ.get("PROXY_MAX_CONCURRENT", _default("PROXY_MAX_CONCURRENT", "4", "1")))
 _llama_lock = threading.Semaphore(PROXY_MAX_CONCURRENT)
+
+# 2026-12-05: 并发闸门重建的**唯一入口**。
+# 背景：`_llama_lock` 经 `from proxy_state import *` 被复制到消费模块的命名
+# 空间（anthropic_proxy 等），因此在 proxy_state 里换新对象并不会更新那些
+# 副本。此前 SIGHUP reload（reload_config）手动同步了两处，而
+# admin_server._adjust_concurrency 只改了 proxy_state 一处 → 动态并发调整
+# 对真实闸门**不生效**（metrics 却会显示新值 = 谎报）。
+# 现在统一走 rebuild_llama_lock()：换新对象 + 刷新全部已登记副本。
+_LLAMA_LOCK_CONSUMERS = []
+
+
+def register_llama_lock_consumer(module):
+    """登记持有 `_llama_lock` 副本的模块（`from proxy_state import *` 语义）。
+
+    登记后 proxy_state.rebuild_llama_lock() 会同步刷新该模块的副本，
+    使并发闸门热调整在所有消费点一致生效。
+    """
+    if module is None:
+        return False
+    for m in _LLAMA_LOCK_CONSUMERS:
+        if m is module:
+            return False
+    _LLAMA_LOCK_CONSUMERS.append(module)
+    return True
+
+
+def rebuild_llama_lock(new_max, extra_targets=()):
+    """重建本地并发闸门并刷新所有消费副本，返回新的 Semaphore。
+
+    同步两处名字：`PROXY_MAX_CONCURRENT`（上限值，供 metrics/队列 worker 数
+    读取）与 `_llama_lock`（真实闸门对象）。缺一不可 —— 上限值与真实对象
+    不一致会造成"metrics 显示 2、实际闸门仍是 1"的谎报。
+
+    Args:
+        new_max: 新的并发上限（<=0 视为非法，忽略并返回当前对象）。
+        extra_targets: 额外需要同步的模块（如 reload_config 的 target_module）。
+    """
+    global _llama_lock, PROXY_MAX_CONCURRENT
+    try:
+        new_max = int(new_max)
+    except (TypeError, ValueError):
+        return _llama_lock
+    if new_max <= 0:
+        return _llama_lock
+    if new_max == PROXY_MAX_CONCURRENT:
+        # 尺寸未变 → 保持原闸门对象（重建会打断在途等待者，且无收益）
+        return _llama_lock
+    PROXY_MAX_CONCURRENT = new_max
+    _llama_lock = threading.Semaphore(new_max)
+    for mod in list(_LLAMA_LOCK_CONSUMERS) + list(extra_targets or ()):
+        try:
+            setattr(mod, "_llama_lock", _llama_lock)
+        except Exception:
+            pass
+        try:
+            setattr(mod, "PROXY_MAX_CONCURRENT", new_max)
+        except Exception:
+            pass
+    return _llama_lock
+
 MODEL_NAME = os.environ.get("MODEL_NAME", _default("MODEL_NAME", "deepseek-v4-pro", "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"))
 
 # ---------------------------------------------------------------------------

@@ -58,10 +58,20 @@ def _effective_blocker_threshold(session_id: str, total_chars: int = 0) -> int:
 
 
 # --- _check_dedup ---
-def _check_dedup(body_str):
+def _check_dedup(body_str, session_id=""):
     """Hash-based request dedup with TTL.
-    Uses MD5 instead of Python hash() for cross-process stability and collision resistance."""
-    h = hashlib.md5(body_str.encode("utf-8")).hexdigest()
+    Uses MD5 instead of Python hash() for cross-process stability and collision resistance.
+
+    2026-12-05: key 增加 session 维度。原先只用 body 的 md5，且窗口内**全局**
+    生效 —— 任意两个 body 逐字节相同的请求（不同会话也算）后到的直接吃
+    HTTP 429 duplicate_request。实测 opencode 两个子代理拿到相同任务模板时
+    首批请求互杀（直连后端同样两请求全部正常，证实纯代理层误杀）。
+    同会话的客户端重试（真正需要去重的场景）语义不变。
+    """
+    if session_id:
+        h = hashlib.md5(("%s\x00%s" % (session_id, body_str)).encode("utf-8")).hexdigest()
+    else:
+        h = hashlib.md5(body_str.encode("utf-8")).hexdigest()
     now = datetime.now().timestamp()
     with _ps._state_lock:
         for k in list(_ps._DEDUP_CACHE):

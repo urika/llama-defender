@@ -25,6 +25,42 @@ PF_PROXY_PORT="${PF_PROXY_PORT:-4021}"
 PF_LOG_DIR="${PF_LOG_DIR:-}"
 PF_PROXY_PID=""
 
+# --- 环境快照（2026-12-05）-----------------------------------------------
+# pf_shadow_start 用 `set -a; source configs/active.conf` 复刻 manage.sh 启动
+# 语义，但那会把 conf 里的**所有**变量导出到当前 shell ⇒ 泄漏到 run_tests.sh
+# 的父 shell ⇒ 后续 tier（e2e / signature / snapshot）继承本该只属于影子
+# 代理的配置。实测后果：PROXY_CLEAR_ENABLED=false 泄漏后，snapshot tier 的
+# clear_old_tool_results 用例拿到 reason="disabled" 而非 fixture 里的
+# "below_threshold" ⇒ 假失败（单独跑 --snapshot 却通过）。
+# 这里在 source 前存快照、source 后还原，把影子环境彻底关在 tier 内。
+_PF_ENV_SNAPSHOT=""
+_PF_ENV_CAPTURED=0
+
+_pf_env_capture() {
+  _PF_ENV_SNAPSHOT="$(env | grep -E '^(PROXY_|LLAMA_|MODEL_)' || true)"
+  _PF_ENV_CAPTURED=1
+}
+
+_pf_env_restore() {
+  # 用 _PF_ENV_CAPTURED 判定是否捕获过——快照**为空**也是合法状态
+  # （裸 shell 里本来就没有 PROXY_/LLAMA_ 变量），此时仍需执行 unset 步骤。
+  [[ "$_PF_ENV_CAPTURED" == "1" ]] || return 0
+  local line name
+  # 1) 清掉 conf 额外导出的变量（快照里没有的）
+  while IFS= read -r name; do
+    [[ -z "$name" ]] && continue
+    grep -q "^${name}=" <<<"$_PF_ENV_SNAPSHOT" || unset "$name"
+  done < <(env | grep -E '^(PROXY_|LLAMA_|MODEL_)' | cut -d= -f1 | sort -u)
+  # 2) 还原快照里原有变量的取值
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    name="${line%%=*}"
+    export "${name}=${line#*=}"
+  done <<<"$_PF_ENV_SNAPSHOT"
+  _PF_ENV_SNAPSHOT=""
+  _PF_ENV_CAPTURED=0
+}
+
 pf_shadow_stop() {
   set +e
   if [[ -n "$PF_PROXY_PID" ]] && kill -0 "$PF_PROXY_PID" 2>/dev/null; then
@@ -58,6 +94,9 @@ pf_shadow_start() {
   # 复刻 manage.sh 启动语义: 先 source 激活配置 + 密钥（模型别名解析、
   # catalog、云回退 key 都依赖它——集成测试用 mock 后端可以不带, promptfoo
   # 打真实后端必须带）, 再用下方显式 env 覆盖隔离关键项（引擎/去重/旗标）。
+  # source 前后做环境快照/还原（见 _pf_env_capture 头注）：`set -a` 会把
+  # conf 的全部变量导出到当前 shell, 泄漏会污染后续 tier。
+  _pf_env_capture
   # shellcheck source=/dev/null
   set -a
   # shellcheck disable=SC1091
@@ -75,6 +114,7 @@ pf_shadow_start() {
       "$REPO_ROOT/promptfooconfig.yaml" > "$PF_SHADOW_CONFIG"
   if ! grep -q "127.0.0.1:$PF_PROXY_PORT" "$PF_SHADOW_CONFIG"; then
     echo "  [pf-shadow] failed to generate shadow config (endpoint pattern miss)"
+    _pf_env_restore
     return 1
   fi
 
@@ -97,6 +137,9 @@ pf_shadow_start() {
   PROXY_CTX_LIMIT_ENABLED=false \
     python3 "$REPO_ROOT/anthropic_proxy.py" >>"$PF_LOG_DIR/proxy.log" 2>&1 &
   PF_PROXY_PID=$!
+  # 影子代理已带着 conf 的 env 启动 ⇒ 立刻还原当前 shell 的环境,
+  # 避免泄漏到 run_tests.sh 的后续 tier（e2e / signature / snapshot）。
+  _pf_env_restore
 
   # 会话头注入（若当前 promptfoo 版本支持 provider headers）: 把影子流量
   # 的会话键钉为 pfshadow, teardown 清理可精确命中; 不支持则静默回退

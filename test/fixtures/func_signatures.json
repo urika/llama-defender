@@ -46,6 +46,11 @@
     "params": [],
     "defaults": {}
   },
+  "ContentEgressStage": {
+    "name": "ContentEgressStage",
+    "params": [],
+    "defaults": {}
+  },
   "ContextEngineStage": {
     "name": "ContextEngineStage",
     "params": [],
@@ -68,6 +73,11 @@
   },
   "ErrorTranslator": {
     "name": "ErrorTranslator",
+    "params": [],
+    "defaults": {}
+  },
+  "FnfEscalationStage": {
+    "name": "FnfEscalationStage",
     "params": [],
     "defaults": {}
   },
@@ -232,6 +242,11 @@
       "_route_local_model": ""
     }
   },
+  "PrefetchStage": {
+    "name": "PrefetchStage",
+    "params": [],
+    "defaults": {}
+  },
   "PrefixRatioComputer": {
     "name": "PrefixRatioComputer",
     "params": [],
@@ -252,6 +267,11 @@
     "params": [],
     "defaults": {}
   },
+  "ScaffoldRouteStage": {
+    "name": "ScaffoldRouteStage",
+    "params": [],
+    "defaults": {}
+  },
   "SessionLoopState": {
     "name": "SessionLoopState",
     "params": [],
@@ -264,6 +284,11 @@
   },
   "SystemNormalizer": {
     "name": "SystemNormalizer",
+    "params": [],
+    "defaults": {}
+  },
+  "TestStateStage": {
+    "name": "TestStateStage",
     "params": [],
     "defaults": {}
   },
@@ -493,6 +518,14 @@
     "params": [],
     "defaults": {}
   },
+  "_cache_usage_fields": {
+    "name": "_cache_usage_fields",
+    "params": [
+      "prompt_n",
+      "cached_n"
+    ],
+    "defaults": {}
+  },
   "_cast_config_value": {
     "name": "_cast_config_value",
     "params": [
@@ -504,9 +537,12 @@
   "_check_dedup": {
     "name": "_check_dedup",
     "params": [
-      "body_str"
+      "body_str",
+      "session_id"
     ],
-    "defaults": {}
+    "defaults": {
+      "session_id": ""
+    }
   },
   "_classify_content_for_ratio": {
     "name": "_classify_content_for_ratio",
@@ -536,9 +572,12 @@
     "name": "_classify_rescue_response",
     "params": [
       "total_text",
-      "has_tool_use"
+      "has_tool_use",
+      "thinking_chars"
     ],
-    "defaults": {}
+    "defaults": {
+      "thinking_chars": 0
+    }
   },
   "_cleanup_snapshots": {
     "name": "_cleanup_snapshots",
@@ -885,6 +924,64 @@
     ],
     "defaults": {}
   },
+  "_f3p_bump": {
+    "name": "_f3p_bump",
+    "params": [
+      "session_id",
+      "tool_name"
+    ],
+    "defaults": {}
+  },
+  "_f3p_enabled": {
+    "name": "_f3p_enabled",
+    "params": [],
+    "defaults": {}
+  },
+  "_f3p_error_shape": {
+    "name": "_f3p_error_shape",
+    "params": [
+      "consecutive",
+      "tool_name"
+    ],
+    "defaults": {}
+  },
+  "_f3p_note_text": {
+    "name": "_f3p_note_text",
+    "params": [
+      "n",
+      "sticky"
+    ],
+    "defaults": {
+      "sticky": false
+    }
+  },
+  "_f3p_now_turn": {
+    "name": "_f3p_now_turn",
+    "params": [
+      "session_id"
+    ],
+    "defaults": {}
+  },
+  "_f3p_sticky_active": {
+    "name": "_f3p_sticky_active",
+    "params": [
+      "session_id",
+      "tool_name",
+      "shape",
+      "now_turn"
+    ],
+    "defaults": {}
+  },
+  "_f3p_sticky_set": {
+    "name": "_f3p_sticky_set",
+    "params": [
+      "session_id",
+      "tool_name",
+      "shape",
+      "now_turn"
+    ],
+    "defaults": {}
+  },
   "_fallback_client_type_from_log": {
     "name": "_fallback_client_type_from_log",
     "params": [
@@ -925,6 +1022,36 @@
     "name": "_fix_tool_pairings",
     "params": [
       "messages"
+    ],
+    "defaults": {}
+  },
+  "_fnfb_e1_message": {
+    "name": "_fnfb_e1_message",
+    "params": [
+      "path",
+      "count"
+    ],
+    "defaults": {}
+  },
+  "_fnfb_e3_message": {
+    "name": "_fnfb_e3_message",
+    "params": [
+      "session_id",
+      "total",
+      "max_path",
+      "max_count"
+    ],
+    "defaults": {}
+  },
+  "_fnfb_enabled": {
+    "name": "_fnfb_enabled",
+    "params": [],
+    "defaults": {}
+  },
+  "_fnfb_session_total": {
+    "name": "_fnfb_session_total",
+    "params": [
+      "session_id"
     ],
     "defaults": {}
   },
@@ -1127,6 +1254,25 @@
     ],
     "defaults": {}
   },
+  "_overflow_latch_check": {
+    "name": "_overflow_latch_check",
+    "params": [
+      "session_id",
+      "total_chars",
+      "request_id"
+    ],
+    "defaults": {
+      "request_id": ""
+    }
+  },
+  "_overflow_latch_set": {
+    "name": "_overflow_latch_set",
+    "params": [
+      "session_id",
+      "total_chars"
+    ],
+    "defaults": {}
+  },
   "_parse_anthropic_sse_usage": {
     "name": "_parse_anthropic_sse_usage",
     "params": [
@@ -1324,6 +1470,18 @@
       "messages"
     ],
     "defaults": {}
+  },
+  "_translate_tool_result_errors_ex": {
+    "name": "_translate_tool_result_errors_ex",
+    "params": [
+      "messages",
+      "session_id",
+      "profile"
+    ],
+    "defaults": {
+      "session_id": "",
+      "profile": ""
+    }
   },
   "_unescape_double_escaped_json": {
     "name": "_unescape_double_escaped_json",
@@ -1540,6 +1698,18 @@
     ],
     "defaults": {
       "tool_name_hint": ""
+    }
+  },
+  "resolve_session_key": {
+    "name": "resolve_session_key",
+    "params": [
+      "headers",
+      "client_addr",
+      "now"
+    ],
+    "defaults": {
+      "client_addr": null,
+      "now": null
     }
   },
   "rewrite_ctx_recall_results": {

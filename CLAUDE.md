@@ -24,6 +24,7 @@
 | 当前激活配置 / 后端形态 | `readlink configs/active.conf` + `./manage.sh current`（配置切换频繁，**不写入任何文档**） |
 | 故障 / workaround | [`docs/06-reference-metrics/TROUBLESHOOTING.md`](docs/06-reference-metrics/TROUBLESHOOTING.md) |
 | 缺陷登记 | [`docs/04-analysis-diagnostics/DEFECT-LIST.md`](docs/04-analysis-diagnostics/DEFECT-LIST.md) |
+| 多 subagent 并发 / 会话隔离 / 并发闸门 | [`docs/05-operations-changelog/opencode-subagent-concurrency-fix-20261205.md`](docs/05-operations-changelog/opencode-subagent-concurrency-fix-20261205.md) |
 | 9B 质量门 / haiku 路由 | [`docs/06-reference-metrics/ornith-9b-capability-research-20261015.md`](docs/06-reference-metrics/ornith-9b-capability-research-20261015.md) |
 | 跨仓协调（swe-eval） | `~/APP/swe-eval/docs/joint-coordination-llamacpp.md` |
 

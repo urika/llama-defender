@@ -57,6 +57,23 @@ Cloud:  Client (Anthropic SDK) → anthropic_proxy.py:4000 → DeepSeek / OpenAI
 - [`pipeline.py`](pipeline.py)：25 个可独立测试的 `PipelineStage`，请求处理全部在此
 - [`proxy_state.py`](proxy_state.py)：单一真相源——所有 `PROXY_*` 常量、共享状态、热重载规范
 
+**会话身份（2026-12-05 新增，DEF-334）**：会话 key 的唯一解析入口是
+[`session_identity.py`](session_identity.py) 的 `resolve_session_key()`，
+优先级 `X-Claude-Code-Session-Id` → `x-opencode-session-id` → `x-session-id`
+→ `md5(ip:ua:date)` 无头回退。**不要在别处自己解析会话头**：无头回退会按
+`(ip, UA, 日期)` 合并当天所有会话，OpenCode 这类自带会话头的客户端若不识别，
+主 agent 与全部子代理会塌缩成同一个 key（prefix 判定 / req_count / 循环状态 /
+路由状态全部跨会话互串）。新增客户端适配时只改 `session_identity.py`。
+
+**并发闸门（2026-12-05 新增口径，DEF-336/339）**：本地后端的并发闸门是
+`proxy_state._llama_lock`，**重建必须走 `proxy_state.rebuild_llama_lock()`**
+（它会换新对象 + 刷新所有已登记消费副本 + 同步 `PROXY_MAX_CONCURRENT` 上限值）。
+不要直接 `proxy_state._llama_lock = Semaphore(n)`——`_llama_lock` 经
+`from proxy_state import *` 被复制到消费模块命名空间，直接赋值对真实闸门
+**不生效**，且会让 metrics 与实际不一致。闸门等待时长单独计量为
+`queue_wait_ms`（`BackendDispatcher._gate()`），与 `dispatch_latency_ms`
+（真实后端耗时）互补——TTFT 高但 `dispatch_latency_ms` 低 ⇒ 排队而非推理。
+
 **新增管线阶段**：继承 `PipelineStage` 保持薄封装（deferred import 规避循环依赖），并在 `test/unit/test_pipeline_stages.py` 补测试。
 
 ## 4. 运行命令
@@ -347,6 +364,16 @@ git commit --no-verify               # 绕过所有钩子
   Kapitsa 侧需同步 `KAPITSA_SLOTS=2`（slots 只加会话 ring，不按 slots×ctx 预留）。**不建议 >3**（48GB 还要装 IDE/agent + embedgemma2）；
   **swe 批跑期调回 1**（单流最快）。`PROXY_MAX_CONCURRENT` 支持 SIGHUP 热生效（reload 日志 `Semaphore rebuilt: 1 -> 2`）。
   > **2026-11-04 回退**：28G 硬顶（limit 30.06GB）下 current 长期贴顶 29.25GB + denied 准入 churn ~2k/分钟 → 生产已调回 `PROXY_MAX_CONCURRENT=1`（`splash-qwen36-35b-optiq.conf`，`Semaphore rebuilt: 2 -> 1`）；重负载期保持 1，空闲期再评估。
+  > **2026-12-05 配对口径固化（DEF-336/339）**：代理并发上限**必须与后端 slot 数对齐**——
+  > 后端并行度的硬上限是 slot 数，超出部分不会获得更多吞吐，排队只会从代理层挪进后端
+  > （排队耗时对代理不可见 ⇒ `queue_wait_ms` 失真）。当前 `configs/kapitsa-qwen36-35b-4bit.conf`：
+  > `KAPITSA_SLOTS=2` + `PROXY_MAX_CONCURRENT=2` + `PROXY_DYNAMIC_CONCURRENT_MAX=2`。
+  > **动态并发上限也必须 ≤ slot 数**——否则调节器会把代理闸门抬到后端 slot 数之上
+  > （修复前该调整对真实闸门根本不生效，见 DEF-336）。
+  > **多 subagent 场景实测（2026-12-05）**：OpenCode 主 agent + N 个 subagent 共用同一后端时，
+  > `PROXY_MAX_CONCURRENT=1` 会让所有会话在闸门上串行——实测闸门等待占总时延 85–97%
+  > （TTFT p95=53.7s / max=165s，而真实后端耗时仅 1.0–1.5s）。排查「主 agent 响应慢」时，
+  > 先看 metrics 的 `queue_wait_ms` 与 `dispatch_latency_ms` 的比值。
 
 ### 8.2 vllm-mlx 启动
 

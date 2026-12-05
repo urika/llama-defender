@@ -56,11 +56,13 @@ def reload_config(signum=None, frame=None, target_module=None):
             log("[RELOAD] WARN: PROXY_MAX_CONCURRENT='%s' 解析失败, 保留旧值 %s"
                 % (env.get("PROXY_MAX_CONCURRENT"), new_max), level="WARN")
         old_max = getattr(target_module, "PROXY_MAX_CONCURRENT")
-        proxy_state.PROXY_MAX_CONCURRENT = new_max
-        setattr(target_module, "PROXY_MAX_CONCURRENT", new_max)
         if new_max != old_max:
-            proxy_state._llama_lock = threading.Semaphore(new_max)
-            setattr(target_module, "_llama_lock", threading.Semaphore(new_max))
+            # 2026-12-05: 统一走 proxy_state.rebuild_llama_lock()——换新闸门
+            # 对象 + 刷新所有消费副本（anthropic_proxy 等）。原先在此处手工
+            # new 了**两个**不同的 Semaphore（proxy_state 一份、target_module
+            # 一份），且 admin_server._adjust_concurrency 只改一份 → 动态
+            # 并发调整对真实闸门不生效。现在单一入口，两处名字同步。
+            proxy_state.rebuild_llama_lock(new_max, extra_targets=[target_module])
             log("[RELOAD] Semaphore rebuilt: %d -> %d" % (old_max, new_max))
 
         aliases = proxy_state.get_model_aliases()
