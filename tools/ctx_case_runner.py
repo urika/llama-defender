@@ -49,8 +49,30 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUN_ROOT = os.path.join(REPO, "logs", "ctx_case")
 CASES_PATH = os.path.join(REPO, "tools", "ctx_cases.json")
 
-PROXY_PORT = 4100
-MOCK_PORT = 8100
+PROXY_PORT = int(os.environ.get("CTX_CASE_PROXY_PORT", "4100"))
+MOCK_PORT = int(os.environ.get("CTX_CASE_MOCK_PORT", "8100"))
+
+
+def _pick_free_port(preferred):
+    """共享宿主端口碰撞回退：首选口被常驻服务占用则向上顺延。
+
+    与 test/run_tests.sh 对 8091 的外部占用回退同族（该文件已有先例），
+    单步门此前缺这一层，宿主 8100 被 mem_sys wiki_router 等常驻服务
+    占用时门假死 EADDRINUSE（2026-12-06 实证）。env 可显式钉口。
+    """
+    import socket
+    for cand in range(preferred, preferred + 20):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", cand))
+                return cand
+        except OSError:
+            continue
+    return preferred
+
+
+PROXY_PORT = _pick_free_port(PROXY_PORT)
+MOCK_PORT = _pick_free_port(MOCK_PORT)
 MOCK_MODEL = "mock-local-35b"
 CLIENT_MODEL = "claude-sonnet-4-6"
 PROXY_WAIT_S = 25
