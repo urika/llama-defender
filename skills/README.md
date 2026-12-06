@@ -67,7 +67,9 @@ ln -s ../../skills/weread .agents/skills/weread
 | 技能 | 版本 | 用途 |
 |------|------|------|
 | [`weread`](./weread/SKILL.md) | 1.0.4 | 微信读书个人数据：搜书、书架、阅读进度/时长、笔记划线导出、书评、阅读统计、个性化推荐、首次 API Key 配置 |
-| [`wiki-data-gap`](./wiki-data-gap/SKILL.md) | 1.0.0 | Wiki 数据缺口处理：查不到/数据旧/数据冲突/需计算/需引入新数据源时的决策树与写回流程（fin-wiki / game_wiki / sense-making / swe-eval-wiki） |
+
+> Wiki 相关 skill（如 `wiki-data-gap`、`wiki-maintain`）归属各 wiki 项目自身的
+> `.claude/skills/`，不在本仓登记——见 `~/APP/mem_sys/fin-wiki/.claude/skills/`。
 
 ## 新增技能检查清单
 
