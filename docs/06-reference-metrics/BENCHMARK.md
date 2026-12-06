@@ -21,6 +21,7 @@
 - [历史对比 (2026-05-10 vs 2026-07-12)](#历史对比-2026-05-10-vs-2026-07-12)
 - [端到端测试（代理层）](#端到端测试代理层)
 - [Splash 1.3.2 双档基线（2026-10-20）](#splash-132-双档基线2026-10-20)
+- [Qwen4-35B-A3B Splash 基线（2026-12-06）](#qwen4-35b-a3b-splash-基线2026-12-06)
 - [已知问题](#已知问题)
 - [配置切换指南](#配置切换指南)
 - [推荐配置](#推荐配置)
@@ -625,3 +626,120 @@ SHORT decode: wall=0.37s  pred=112  decode=335.0  ttft=38ms  draft=98/97
 
 ### 参照：官方 27B（Splash 1.5.0，64K ctx，无草稿）
 - 质量门 **PASS 95.2%**（summary 7/7）；decode **33.7（256 tok）/ 36.1（512 tok）tok/s**（稠密 27B 带宽受限）
+
+---
+
+## Qwen4-35B-A3B Splash 基线（2026-12-06）
+
+配置 `splash-qwen4-35b`（Splash 1.7.6 Metal + unsloth UD-IQ4_XS GGUF + RadixArk DFlash2，256K ctx，KV q8_0，thinking off）。原始数据：`logs/baselines/qwen4-iq4xs-splash-256k-20261206.json`（一次性直连基准脚本，已清理；口径：预热后 256 tok decode 3 跑 + 首部 nonce 破缓存的 prefill 阶梯）。
+
+### decode（短 prompt，thinking off，256 tok，预热后 3 跑）
+| run | tok/s |
+|---|---|
+| 1 | 117.7 |
+| 2 | 116.4 |
+| 3 | 100.5 |
+| **均值** | **111.5** |
+
+> 冷启动首请求约 18 tok/s（重启后首次读 engram/建 draft context，不计入基线）。
+
+### MTP（DFlash2）
+- 接受率 **0.685**（counter 增量 633 accepted / 924 drafted）；接近 unsloth 官方 @depth2 0.68。
+
+### 冷 prefill 阶梯（每点唯一 nonce 破缓存，thinking off）
+| 上下文 tokens | 墙钟 | prefill tok/s |
+|---|---|---|
+| 4K | 2.94s | 1,205 |
+| 16K | 13.43s | 1,046 |
+| 32K | 28.12s | 997 |
+| 64K | 58.29s | 962 |
+
+读法：prefill 约 1K tok/s 量级、随长度平缓衰减（QSA indexer 逐 token 打分，超线性但无 PFlash 式拐点）；64K 冷 prefill ~58s。130K 实测 ~165s（约 790 tok/s）。256K 冷 prefill 预计数分钟，SSE 心跳已覆盖客户端断连。
+
+### 内存/代价
+- swap 10.4/11GB、系统 free ~40%（IQ4_XS RSS 21.7GB 比旧 Q4_K_M 30.9GB 省 9GB）。
+- 并发恒 1（split MoE 单流）；1M ctx 不可用（KV ~11.9GB，48GB 装不下）。
+
+### 重启后复测（2026-12-06 09:07，同配置新引擎实例）
+原始数据：`logs/baselines/qwen4-iq4xs-splash-256k-20261206-0907.json`。引擎 08:31 重启（PID 4854），replace 了 00:06 的实例。
+
+| 指标 | 00:06（旧实例，运行 ~24h） | 09:07（新实例，运行 35min） |
+|---|---|---|
+| decode（3 跑均值） | 111.5 tok/s | **195.9 tok/s** |
+| MTP 接受率 | 0.685 | 0.570 |
+| 冷 prefill 4K→64K | 1205→962 tok/s | 2348→2080 tok/s |
+| swap | 10.4/11GB | 9.8/11GB |
+
+**关键发现**：同配置、同模型、同 draft（DFlash2 Q8_0 n_max=3）下，重启后的新实例 decode 近乎翻倍（111→196）、prefill 翻倍。差异来自**引擎长时间运行后的内存/缓存累积退化**——旧实例运行 ~24h、期间有 55–63K token 的真实 agent 会话反复读写 prefix/state，swap 更高；新实例刚启动、缓存干净。这印证了 `tools/reset-backend-cache.sh` 批间重置的必要性：**长稳态运行后 decode 会从 ~196 掉到 ~111，重启可恢复**。基线应记录两个口径：干净态 196（上限）/ 长稳态 111（下限）。
+
+> 测量方法：预热请求排除冷启动（首请求 ~18 tok/s）；ladder 每点首部 nonce 破 Splash 前缀缓存（否则测出 6 万+ tok/s 缓存命中伪影）。测试期间有并行 agent 会话（55–63K token）与热节流循环，属真实负载口径。
+
+
+---
+
+## Qwen3.6-35B-A3B OptiQ Splash 基线（2026-12-06）
+
+配置 `splash-qwen36-35b-optiq`（Splash 1.5.0 Metal + Qwen3.6-35B-A3B OptiQ-4bit 混合精度，256K ctx，state-format bf16，thinking effort low，DFlash2）。原始数据：`logs/baselines/qwen36-optiq-splash-20261206.json`（一次性直连基准脚本，已清理；口径同上）。测于引擎刚重启的干净实例。
+
+### decode（短 prompt，thinking off，256 tok，预热后 3 跑）
+| run | tok/s |
+|---|---|
+| 1 | 197.1 |
+| 2 | 197.9 |
+| 3 | 200.8 |
+| **均值** | **198.6** |
+
+> 引擎自报同档（含 thinking off）：长稳态运行后历史为 116–117 tok/s（见上），本测为重启后干净态 198.6 → 印证长稳态退化、重启恢复的规律（同 Qwen4 章发现）。MTP 接受率 0.517（counter 616/1192）。
+
+### 冷 prefill 阶梯（首部 nonce 破缓存，thinking off）
+| 上下文 tokens | 墙钟 | prefill tok/s |
+|---|---|---|
+| 4K | 1.07s | 3,319 |
+| 16K | 4.70s | 2,985 |
+| 32K | 10.95s | 2,561 |
+| 64K | 28.18s | 1,988 |
+
+读法：prefill 2–3K tok/s，随长度衰减；64K 冷 prefill ~28s。状态内存正常（normal），swap 9.8/11GB。
+
+### 与 Qwen4 / Kapitsa 对照（均重启后干净态）
+| 配置 | decode | 质量门 | 备注 |
+|---|---|---|---|
+| **Qwen3.6 OptiQ @Splash** | 198.6 | **93.5%** | 本测，质量最高 |
+| Qwen4 IQ4_XS @Splash | 195.9 | （Qwen4 新模型） | 256K，prefill ~2.1K |
+| Qwen3.6 4bit @Kapitsa | 148–150（历史） | 91.9% | MTP+KFlash，速度档但低于 Splash 新版本 |
+
+
+---
+
+## Qwen3.6-35B-A3B 4bit Kapitsa 基线（2026-12-06）
+
+配置 `kapitsa-qwen36-35b-4bit`（Kapitsa 0.2.24 + Qwen3.6-35B-A3B-4bit + 内嵌 DFlash2 drafter + MTPLX MTP head + KFlash 树验证，2 slots）。原始数据：`logs/baselines/qwen36-4bit-kapitsa-20261206.json`。测于引擎刚重启的干净实例，MTP/DFlash2/KFlash 全部加载确认。
+
+### decode（短 prompt，thinking off，256 tok，预热后 3 跑）
+| run | tok/s |
+|---|---|
+| 1 | 206.8 |
+| 2 | 216.3 |
+| 3 | 214.2 |
+| **均值** | **212.4** |
+
+引擎自报佐证：220.2 / 218.0 tok/s，~3.9 tok/cycle（KFlash: 3.94 tokens/cycle）。
+
+### 冷 prefill 阶梯（首部 nonce 破缓存，thinking off）
+| 上下文 tokens | 墙钟 | prefill tok/s |
+|---|---|---|
+| 4K | 1.39s | 2,536 |
+| 16K | 6.20s | 2,264 |
+| 32K | 14.76s | 1,900 |
+| 64K | 38.49s | 1,456 |
+
+读法：prefill 随长度衰减比 Splash 明显（64K 1,456 vs OptiQ 1,988），长上下文 prefill 是 Kapitsa 弱项。内存正常（swap 9.8/11GB）。
+
+### 三档 Qwen3.6-35B 干净态对照（2026-12-06 同日同法）
+| 配置 | decode | 64K prefill | 质量门 | 备注 |
+|---|---|---|---|---|
+| **Kapitsa 4bit+MTP+KFlash** | **212.4** | 1,456 | 91.9% | 速度最高，长 prefill 最弱 |
+| Splash OptiQ-4bit | 198.6 | 1,988 | **93.5%** | 质量最高，prefill 更快 |
+| （Splash 新版本长稳态） | 116–117 | — | 93.5% | 运行 ~24h 后退化值，重启恢复 |
+
+结论：Kapitsa 在短 prompt decode 上比 Splash OptiQ 快 ~7%（212 vs 199），但 64K 冷 prefill 慢 ~27%（1456 vs 1988），且质量门低 1.6pp（summary 弱）。短输出/高吞吐场景选 Kapitsa；质量敏感/长上下文选 Splash OptiQ。

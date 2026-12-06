@@ -14,7 +14,11 @@ def reload_config(signum=None, frame=None, target_module=None):
 
     with target_module._RELOAD_LOCK if hasattr(target_module, "_RELOAD_LOCK") else proxy_state._RELOAD_LOCK:
         env = proxy_state._parse_conf_env(getattr(target_module, "RELOAD_CONFIG_PATH", target_module.RELOAD_CONFIG_PATH))
-        secret_env = proxy_state._parse_conf_env(getattr(target_module, "RELOAD_SECRET_PATH", proxy_state.RELOAD_SECRET_PATH))
+        # Secrets: keychain first (cache cleared so rotations apply), legacy
+        # conf only for names the keychain does not hold.
+        proxy_state.clear_keychain_cache()
+        secret_env = proxy_state.load_secret_env(
+            getattr(target_module, "RELOAD_SECRET_PATH", proxy_state.RELOAD_SECRET_PATH))
         if secret_env:
             env.update({k: v for k, v in secret_env.items() if k not in env})
         if not env:

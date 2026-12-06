@@ -32,6 +32,19 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+
+def _first_text(data: dict) -> str:
+    """取响应里的第一个 text 块。
+
+    thinking 模型（如 Qwen4 / splash / kapitsa 思考档）的 content[0] 是
+    `thinking` 块，直接取 ["text"] 会 KeyError 或拿到空串
+    （2026-12-05 Qwen4 GGUF 接入 e2e 实锤）。
+    """
+    for block in data.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text":
+            return block.get("text") or ""
+    return ""
+
 BASE = os.environ.get("PROXY_BASE", "http://127.0.0.1:4000")
 API_KEY = os.environ.get("PROXY_API_KEY", "sk-1234")
 ANTHROPIC_VERSION = "2023-06-01"
@@ -138,7 +151,7 @@ def test_simple_chat():
         record("Simple chat", False, f"code={code}", elapsed)
         return None
     data = json.loads(resp.read())
-    text = data.get("content", [{}])[0].get("text", "") if data.get("content") else ""
+    text = _first_text(data)
     if "PONG" in text.upper():
         record("Simple chat (text reply)", True, f"200, text={text!r}", elapsed)
     else:
@@ -173,7 +186,7 @@ def test_chinese():
         record("Chinese chat", False, f"code={code}", elapsed)
         return
     data = json.loads(resp.read())
-    text = data["content"][0]["text"]
+    text = _first_text(data)
     has_chinese = any('一' <= c <= '鿿' for c in text)
     record("Chinese chat (CJK preserved)", has_chinese,
            f"text={text!r}", elapsed)
@@ -341,7 +354,7 @@ def test_session_continuity():
         record("Session continuity turn 2", False, f"code={code}", t2)
         return
     d2 = json.loads(resp.read())
-    text = d2["content"][0]["text"]
+    text = _first_text(d2)
     # Backend is a 30B param local model, may or may not remember. Just check
     # that the proxy doesn't crash and returns 200 across 2 turns.
     record("Session continuity (2-turn)", True, f"turn2 text={text!r}", t1 + t2)
@@ -363,7 +376,7 @@ def test_concurrent_serialization():
         code, _, resp, _ = _post("/v1/messages", body)
         times[i] = time.monotonic() - t0
         if code == 200:
-            results_box[i] = json.loads(resp.read())["content"][0]["text"]
+            results_box[i] = _first_text(json.loads(resp.read()))
         else:
             results_box[i] = f"FAIL:{code}"
 
@@ -406,7 +419,7 @@ def test_long_context():
     }
     code, _, resp, elapsed = _post("/v1/messages", body)
     if code == 200:
-        text = json.loads(resp.read())["content"][0]["text"]
+        text = _first_text(json.loads(resp.read()))
         record("Long context (~5K tokens)", True, f"200, text={text!r}", elapsed)
     else:
         record("Long context", False, f"code={code}", elapsed)
@@ -422,7 +435,7 @@ def test_special_chars():
     }
     code, _, resp, elapsed = _post("/v1/messages", body)
     if code == 200:
-        text = json.loads(resp.read())["content"][0]["text"]
+        text = _first_text(json.loads(resp.read()))
         record("Special chars", True, f"200, text={text[:60]!r}...", elapsed)
     else:
         record("Special chars", False, f"code={code}", elapsed)
@@ -448,7 +461,7 @@ def test_anthropic_headers():
     try:
         resp = urllib.request.urlopen(req, timeout=30)
         elapsed = time.monotonic() - t0
-        text = json.loads(resp.read())["content"][0]["text"]
+        text = _first_text(json.loads(resp.read()))
         record("Anthropic SDK headers (beta=true)", True, f"text={text!r}", elapsed)
     except urllib.error.HTTPError as e:
         record("Anthropic SDK headers", False, f"code={e.code}", time.monotonic() - t0)

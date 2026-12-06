@@ -568,6 +568,13 @@
       "session_id": null
     }
   },
+  "_classify_one": {
+    "name": "_classify_one",
+    "params": [
+      "e"
+    ],
+    "defaults": {}
+  },
   "_classify_rescue_response": {
     "name": "_classify_rescue_response",
     "params": [
@@ -873,6 +880,16 @@
     ],
     "defaults": {
       "ratio_override": null
+    }
+  },
+  "_exception_chain": {
+    "name": "_exception_chain",
+    "params": [
+      "e",
+      "max_depth"
+    ],
+    "defaults": {
+      "max_depth": 6
     }
   },
   "_extract_content_tool_calls": {
@@ -1538,6 +1555,11 @@
       "min_prefix": 4
     }
   },
+  "clear_keychain_cache": {
+    "name": "clear_keychain_cache",
+    "params": [],
+    "defaults": {}
+  },
   "clear_old_tool_results": {
     "name": "clear_old_tool_results",
     "params": [
@@ -1639,6 +1661,25 @@
     "name": "invalidate_sensitive_patterns_cache",
     "params": [],
     "defaults": {}
+  },
+  "keychain_get": {
+    "name": "keychain_get",
+    "params": [
+      "name",
+      "account"
+    ],
+    "defaults": {
+      "account": null
+    }
+  },
+  "load_secret_env": {
+    "name": "load_secret_env",
+    "params": [
+      "legacy_path"
+    ],
+    "defaults": {
+      "legacy_path": null
+    }
   },
   "log": {
     "name": "log",

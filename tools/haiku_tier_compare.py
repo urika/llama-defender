@@ -52,6 +52,16 @@ MAX_TOKENS = 4096
 
 
 def load_secret_key(name: str) -> str:
+    """钥匙串优先，legacy 明文 conf 兜底。"""
+    try:
+        import proxy_state
+        key = proxy_state.keychain_get(name)
+        if key:
+            return key
+    except Exception:
+        pass
+    if not SECRET.is_file():
+        return ""
     for line in SECRET.read_text(encoding="utf-8").splitlines():
         m = re.match(rf'(?:export )?{name}="(.*)"\s*$', line.strip())
         if m:

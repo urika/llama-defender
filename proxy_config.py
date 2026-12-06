@@ -1579,6 +1579,19 @@ CONFIG_REGISTRY = {
         "type": "int", "scope": "module",
         "doc": "CPU threads for the backend binary.",
     },
+    "LLAMA_NO_AUTH": {
+        "defaults": {"all": "false"},
+        "type": "str", "scope": "module",
+        "doc": "true = manage.sh unsets LLAMA_API_KEY before spawning llama-server so the "
+               "local engine skips Bearer auth (local internal service). Consumed by manage.sh.",
+    },
+    "LLAMA_CTX": {
+        "defaults": {"all": "131072"},
+        "type": "int", "scope": "module",
+        "doc": "Context window passed to llama-server (-c) and shown by manage.sh status. "
+               "Splash 后端的真实窗口由 SPLASH_EXTRA_ARGS 的 --max-context 决定，"
+               "本值仅用于展示与非 splash 路径；两者应对齐以免被误读（DEF-332）。",
+    },
     "LLAMA_TEMP": {
         "defaults": {"all": "0.7"},
         "type": "float", "scope": "module",
@@ -1608,6 +1621,48 @@ CONFIG_REGISTRY = {
         "defaults": {"all": "false"},
         "type": "str", "scope": "module",
         "doc": "Thinking mode flag: true|false|'' (empty = omit flag, for models without thinking support).",
+    },
+    "LLAMA_BATCH": {
+        "defaults": {"all": "2048"},
+        "type": "int", "scope": "module",
+        "doc": "Logical batch size (-b). llama.cpp clamps n_batch to n_ubatch, so long "
+               "prompts fail with 'input ... is too large to process' unless raised. "
+               "Consumed by manage.sh (_start_llama_server).",
+    },
+    "LLAMA_UBATCH": {
+        "defaults": {"all": "512"},
+        "type": "int", "scope": "module",
+        "doc": "Physical micro-batch size (-ub). Raise together with LLAMA_BATCH for "
+               "long-prompt prefill. Consumed by manage.sh.",
+    },
+    "LLAMA_N_PREDICT": {
+        "defaults": {"all": "-1"},
+        "type": "int", "scope": "module",
+        "doc": "Max tokens to predict (-n); -1 = until context/EOS. Consumed by manage.sh.",
+    },
+    "LLAMA_KV_K": {
+        "defaults": {"all": "q8_0"},
+        "type": "str", "scope": "module",
+        "doc": "KV cache K type (--cache-type-k): f16|q8_0|q4_0|... For Qwen4 the QSA "
+               "indexer cache follows this type too. Consumed by manage.sh.",
+    },
+    "LLAMA_KV_V": {
+        "defaults": {"all": "q8_0"},
+        "type": "str", "scope": "module",
+        "doc": "KV cache V type (--cache-type-v). Consumed by manage.sh.",
+    },
+    "LLAMA_EXTRA_ARGS": {
+        "defaults": {"all": ""},
+        "type": "str", "scope": "module",
+        "doc": "Extra whitespace-split args appended to the llama-server/rapid-mlx command "
+               "(e.g. --load-mode mmap --lazy-mode on -ot ... --spec-type draft-mtp). "
+               "Consumed by manage.sh.",
+    },
+    "LLAMA_CHAT_TEMPLATE": {
+        "defaults": {"all": ""},
+        "type": "str", "scope": "module",
+        "doc": "Path to a chat-template file whose contents are passed via --chat-template "
+               "(overrides the template embedded in the GGUF). Consumed by manage.sh.",
     },
     "RAPID_MLX_TOOL_PARSER": {
         "defaults": {"all": ""},

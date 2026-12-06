@@ -974,13 +974,15 @@ class Handler(BaseHTTPRequestHandler):
         # sanitize_session_key 上限对齐)经 _log_ctx.session_key 下发引擎;
         # session_id 仅存 8 字符日志显示。截断时代同前缀会话共享引擎状态
         # (内容经前缀失配重建无损但缓存互扰, gate 实测教训②)。
-        raw_sid = self.headers.get("X-Claude-Code-Session-Id", "")[:64]
-        if not raw_sid:
-            client_addr = getattr(self, 'client_address', ('127.0.0.1', 0))
-            client_key = f"{client_addr[0]}:{self.headers.get('User-Agent', '')}:{datetime.now().strftime('%Y-%m-%d')}"
-            raw_sid = "cli_" + hashlib.md5(client_key.encode()).hexdigest()[:8]
+        # 2026-12-05: 会话身份解析收敛到 session_identity.resolve_session_key
+        # （新增 OpenCode 头适配；主 agent 与子代理不再塌缩成同一个 key）。
+        raw_sid, _sid_source = session_identity.resolve_session_key(
+            self.headers, getattr(self, 'client_address', ('127.0.0.1', 0)))
         _log_ctx.session_key = raw_sid
         _log_ctx.session_id = raw_sid[:8]
+        # 静默探针：X-Proxy-Log-Quiet: 1 标记的健康检查只抑制逐阶段 INFO 日志
+        # （见 proxy_logging.log），结果面照常记录。每次请求重置，避免线程复用串味。
+        _log_ctx.quiet = self.headers.get("X-Proxy-Log-Quiet", "").strip().lower() in ("1", "true", "yes")
         if PROXY_METRICS_ENABLED:
             _metrics_ctx.mc = {
                 "ts": datetime.now().isoformat(),
@@ -1510,6 +1512,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._respond_json({"detail": "Not found"}, 404)
         finally:
             _log_ctx.session_id = None
+            _log_ctx.quiet = False
             try:
                 import trace_context
                 trace_context.clear()
@@ -3051,11 +3054,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         _first_token_time = None
         _tail_written = False
+        _ping_pending = False
         usage_acc = {"input_tokens": 0, "output_tokens": 0}
         try:
             for raw in self._heartbeat_lines(resp):
                 if not isinstance(raw, bytes):
                     raw = raw.encode("utf-8")
+                # 客户端兼容性（2026-12-05 opencode/AI-SDK 打包版实证）：部分客户端
+                # 的流校验器不认 `event: ping`（Anthropic 官方会发，纯 keepalive），
+                # 整条流直接报 "Invalid <provider>/messages stream event"。ping 对
+                # 客户端零信息量（本代理已有 SSE 注释心跳），整帧丢弃。
+                # 只作用于 anthropic-protocol 云端直通；本地路径本就不发 ping。
+                _norm = raw.strip().replace(b" ", b"")
+                if _norm == b"event:ping":
+                    _ping_pending = True
+                    continue
+                if _ping_pending:
+                    _ping_pending = False
+                    if _norm == b'data:{"type":"ping"}':
+                        continue          # 丢弃 ping 的 data 行
+                    self.wfile.write(b"event: ping\n")   # 非 ping 帧，补回 event 行
                 if _first_token_time is None and raw.strip() and not raw.startswith(b":"):
                     _first_token_time = time.monotonic()
                 # R13 流式通道: 尾注必须在 message_stop 之前(设计 D1——解析器
@@ -3590,7 +3608,7 @@ def main():
             getattr(_ps, "PROXY_PD_MICRO_TURN_ENABLED", False)):
         log("[WARN] ctx_recall 不注入：PROXY_PD_MICRO_TURN_ENABLED=false（代答未开）"
             "——模型将看不到 ctx_recall，折叠/清除过的历史内容无法召回；"
-            "需要该能力请置 true 并**重启代理**（不在 _RELOAD_SPEC，reload 不生效）",
+            "需要该能力请置 true 并 reload（该旗标在 _RELOAD_SPEC 内，SIGHUP 热生效，无需重启代理）",
             level="WARN")
     else:
         log(f"ctx_recall: {'injected (micro-turn on)' if bool(getattr(_ps, 'PROXY_PD_MICRO_TURN_ENABLED', False)) else 'disabled'}")

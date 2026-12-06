@@ -197,6 +197,55 @@ class TestLogStructured(unittest.TestCase):
             proxy_state._log_ctx.session_id = original
 
 
+class TestQuietProbeLog(unittest.TestCase):
+    """X-Proxy-Log-Quiet 静默探针：只抑制逐阶段 INFO，保留结果面。"""
+
+    def _lines_after(self, fn):
+        with tempfile.TemporaryDirectory() as tmp:
+            original_path = os.environ.get("PROXY_LOG_PATH")
+            os.environ["PROXY_LOG_PATH"] = os.path.join(tmp, "proxy.log")
+            try:
+                fn()
+                with open(os.environ["PROXY_LOG_PATH"]) as f:
+                    return f.read().splitlines()
+            finally:
+                if original_path is None:
+                    os.environ.pop("PROXY_LOG_PATH", None)
+                else:
+                    os.environ["PROXY_LOG_PATH"] = original_path
+
+    def test_quiet_suppresses_stage_info_but_keeps_summary(self):
+        prev = getattr(proxy_state._log_ctx, "quiet", False)
+        proxy_state._log_ctx.quiet = True
+        try:
+            lines = self._lines_after(lambda: (
+                pl.log("  -> [loop_detect] completed in 0.0ms"),
+                pl.log("  -> Stage: init (chars=5)"),
+                pl.log("  -> Cache aligner: protecting first 1 messages"),
+                pl.log("  [REQ_SUMMARY] chars=36 tools=0"),
+                pl.log("POST /v1/messages"),
+                pl.log("  -> GET error: boom", level="ERROR"),
+            ))
+        finally:
+            proxy_state._log_ctx.quiet = prev
+        joined = "\n".join(lines)
+        self.assertNotIn("loop_detect", joined)  # 逐阶段 INFO 被抑制
+        self.assertNotIn("Stage: init", joined)
+        self.assertNotIn("Cache aligner", joined)
+        self.assertIn("REQ_SUMMARY", joined)      # 结果面保留
+        self.assertIn("POST /v1/messages", joined)
+        self.assertIn("ERROR", joined)            # 告警/错误保留
+
+    def test_non_quiet_keeps_stage_info(self):
+        prev = getattr(proxy_state._log_ctx, "quiet", False)
+        proxy_state._log_ctx.quiet = False
+        try:
+            lines = self._lines_after(lambda: pl.log("  -> [loop_detect] completed in 0.0ms"))
+        finally:
+            proxy_state._log_ctx.quiet = prev
+        self.assertTrue(any("loop_detect" in ln for ln in lines))
+
+
 class TestNextJsonlToken(unittest.TestCase):
     def test_increments_counter(self):
         start = proxy_state._jsonl_counter

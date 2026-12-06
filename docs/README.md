@@ -222,6 +222,7 @@ docs/
 | `thinking-tune-27b-evaluation-20261105.md` | **27B 降思考微调评估**：ThinkingCap DWQ（Splash GDN 非有限 / Kapitsa 空输出，导出缺陷）与 Swift 1.5 INT4（compressed-tensors g128 不支持）双不采纳；附带官方 27B 在 Splash 1.5.0 基线（质量 95.2% / 36 tok/s）与模型准入清单（量化格式先验） |
 | `BENCHMARK.md` | 本地 LLM 性能测试报告与基线 |
 | `splash-model-capability-research-20261020.md` | **Splash 引擎与模型能力调研**：澄清「Inco 是否训练了更强模型」——`incoai` 12 仓库全量构成、DFlash2 是唯一训练产物、官方只有速度基准无能力基准、质量证据（perplexity 高于 llama.cpp 0.1–0.9%）、本机 27B vs 35B-A3B 双档实测、48GB「能力 vs 速度」两难选型表 |
+| `dspine-qwen38-27b-draft-research-20261110.md` | **DSpine 草稿模型调研**（`tencent/Qwen3.8-27B-DSpine-b16`）：身份澄清（4GB/5层草稿器，非新 27B 模型）、Adjacent Causal Injection 方法、官方接受长度与端到端吞吐（2.7–3.8×，全面优于 DFlash2）、Mac 运行时可用性矩阵（官方 SGLang-CUDA only / llama.cpp PR #31941 未合并 / 第三方 `dspine-hybrid-mlx` 实测 4-bit 2.0×、8-bit 2.9×、bf16 4.3×）、与本仓 Splash/rapid-mlx 的兼容性缺口与三条落地路径 |
 | `ane-ecosystem-survey-20261022.md` | **ANE 目标场景与应用生态调研**：设计哲学（固定 shape+高频+低功耗协处理器）、能力边界（decode/concat 不可行）、四层开源生态（Apple 官方 → WhisperKit 12M 下载级生产栈 → 逆向训练/驱动 → 社区 runtime）、社区三方共识（decode 上 ANE 是死路）、对本栈七条借鉴点（含 embedgemma2 迁 ANE 的可行性评估） |
 | `file-not-found-loop-mitigation-research-20261025.md` | **file_not_found 重复探测问题调研**：批跑单日 6,179 次 file_not_found、单会话同路径重试 22 次的实证；现有错误转译与 Blocker 注入失效的三机制；业界参照（SWE-agent ACI / OpenAI "给地图" / aider repo-map / 确定性循环检测）；A-F 六方案矩阵与推荐组合（一期提示升级+最近邻建议，二期确定性短路），预期日省数千 turn |
 | `TROUBLESHOOTING.md` | 故障排查记录（chat template、tool calling、OOM 等） |

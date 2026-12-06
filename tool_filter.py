@@ -570,13 +570,43 @@ def _fnf_test_status_delta(session_id):
 # 同证据重复 ⇒ 升级档沉默（回退基线档文案，计数 fnf_ev_silent）。
 # 沉默域（§七评审澄清）：仅限「同证据的升级档重复注入」——基线档
 # （count==1/2）与 E 阶梯按计数触发、与证据变化无关，不受本缓存影响。
+#
+# ⚠️ 并发语义（代理是 ThreadingHTTPServer，多个请求线程共享本模块全局）：
+# 下面两个账本的读写都是「检查-再操作」（len() 判上限后 pop），**不是原子
+# 操作**；GIL 只保证单步 dict 操作原子，不保证 len+pop 复合操作。这里刻意
+# 采用 **best-effort 驱逐**：并发下短期超出上限 1–N 项、或个别条目被提前
+# 驱逐都是可接受代价（前者仅内存略高，后者仅致证据重新注入一次/会话重新
+# 记账一次，均无数据正确性影响）。不要为此加锁——批期每 token 级路径上
+# 加锁的代价远大于收益。
 _FNF_EV_FP = {}         # (session_id, path) -> 证据指纹（hex16）
-_FNF_EV_FP_MAX = 512    # DEF-313 模式驱逐：超限弹最早插入项
+_FNF_EV_FP_MAX = 512    # DEF-313 模式驱逐：超限弹最早插入项（跳过刚写入键）
 # fnf_new 账本（F4-b E1 活性闸取数）：session_id -> set(tool_use_id)（已记账的
 # fnf 失败块）。客户端全量重发历史 ⇒ file_not_found 每请求重计历史块、恒 >0，
 # 不能区分「本轮新失败」与「历史块重放」；tuid 幂等记账补这个区分。
 _FNF_BLOCK_SEEN = {}
 _FNF_BLOCK_SEEN_MAX = 512  # 会话数上限（沿 _TEST_STATUS_SEEN 同款驱逐）
+
+
+def _fnf_fifo_evict(cache, max_items, protect_key=None):
+    """best-effort FIFO 驱逐：超限时按插入序弹条目，**跳过本次刚写入的 key**。
+
+    并发语义见上方账本注释（非原子、不加锁、多弹/少弹均可接受）。
+
+    protect_key 不是并发保护，而是修一个确定性缺陷：更新**已存在**的 key
+    不改变 dict 插入顺序，因此「先写再弹最早项」有可能把自己刚写的条目弹掉
+    ——指纹缓存被弹 ⇒ 下一请求同证据重新注入（沉默失效）；tuid 账本被弹
+    ⇒ 同批历史块重新计 fnf_new（E1 活性闸误开）。跳过自己即可避免。
+    """
+    if len(cache) <= max_items:
+        return
+    need = len(cache) - max_items
+    for key in list(cache):
+        if need <= 0:
+            break
+        if protect_key is not None and key == protect_key:
+            continue
+        cache.pop(key, None)
+        need -= 1
 
 
 def _fnf_untried(session_id, path, messages):
@@ -585,7 +615,13 @@ def _fnf_untried(session_id, path, messages):
     独立于 PROXY_FNF_CANDIDATES_ENABLED 直接调 _fnf_candidates（目录缓存
     使其廉价）——这是 F4-a 自己的证据面，不改基线提示行为。返回文件名串
     「x.py、y.py」；父目录取不到（工作区根未证实 / 无 ls 输出）⇒ ""
-    （空节文案由组合器决定）。确定性：同账本同目录状态同输出。"""
+    （空节文案由组合器决定）。确定性：同账本同目录状态同输出。
+
+    path 为相对路径（如 `file.py`）时 `dirname` 为空串：不拼也不 ls，直接
+    返回 ""——`_fnf_candidates` 的空 parent 会落「不在已证工作区根内」分支，
+    但显式短路更清楚，也避免把 CWD 的 ls 结果误当证据。"""
+    if not path or not os.path.dirname(path):
+        return ""
     out = _fnf_candidates(session_id, os.path.dirname(path), messages)
     if not out:
         return ""
@@ -712,8 +748,8 @@ def _translate_tool_result_errors_ex(messages, session_id="", profile=""):
                 # （协议上罕见；E1 判据侧偏保守）。
                 if _fnfb_any and sid:
                     seen_blocks = _FNF_BLOCK_SEEN.setdefault(sid, set())
-                    while len(_FNF_BLOCK_SEEN) > _FNF_BLOCK_SEEN_MAX:
-                        _FNF_BLOCK_SEEN.pop(next(iter(_FNF_BLOCK_SEEN)), None)
+                    _fnf_fifo_evict(_FNF_BLOCK_SEEN, _FNF_BLOCK_SEEN_MAX,
+                                    protect_key=sid)
                     if (not tid) or (tid not in seen_blocks):
                         if tid:
                             seen_blocks.add(tid)
@@ -746,12 +782,10 @@ def _translate_tool_result_errors_ex(messages, session_id="", profile=""):
                     ev_text, ev_fp = _fnf_evidence_text(sid, path, n, messages)
                     if ev_fp != _FNF_EV_FP.get((sid, path)):
                         # 新证据 → 缓存指纹（DEF-313 模式驱逐）并注入升级档
-                        _FNF_EV_FP[(sid, path)] = ev_fp
-                        while len(_FNF_EV_FP) > _FNF_EV_FP_MAX:
-                            try:
-                                _FNF_EV_FP.pop(next(iter(_FNF_EV_FP)))
-                            except (StopIteration, KeyError):
-                                break
+                        _ev_key = (sid, path)
+                        _FNF_EV_FP[_ev_key] = ev_fp
+                        _fnf_fifo_evict(_FNF_EV_FP, _FNF_EV_FP_MAX,
+                                        protect_key=_ev_key)
                         block["content"] = ev_text
                         error_count["fnf_evidence"] = error_count.get("fnf_evidence", 0) + 1
                     else:

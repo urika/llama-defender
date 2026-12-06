@@ -694,6 +694,52 @@ class TestFnfEscalationStage(unittest.TestCase):
         ctx = FnfEscalationStage().process(ctx)
         self.assertEqual(len(ctx.messages), n_msgs)
 
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    @patch.object(_ps, "PROXY_FNF_E3_SESSION_THRESHOLD", 16)
+    def test_e3_bypasses_inject_budget(self):
+        """E3 刻意不受注入预算门约束（2026-11-01 review 修）。
+
+        预算 `PROXY_LOOP_INJECT_BUDGET` 是「别对会话话太多」的软约束；若把硬
+        断路也放进这道门，一旦预算 < E3 阈值，软约束就会系统性废掉最后安全阀
+        ——最需要断路的会话反而收不到断路。此例把预算设成 1 并预先耗尽。
+        """
+        self._ld._LOOP_ESCALATED[("sE3b", "Read")] = 16
+        ctx = self._ctx(session_id="sE3b")
+        with patch.object(_ps, "PROXY_LOOP_INJECT_BUDGET", 1):
+            _ps._INJECT_BUDGET_STATE["sE3b"] = 5   # 预算早已耗尽
+            n_msgs = len(ctx.messages)
+            ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(ctx.body["tools"], [])            # 硬断路仍然生效
+        self.assertEqual(len(ctx.messages), n_msgs + 1)    # 报告仍然追加
+        self.assertEqual(ctx.fnf_escalation, "e3")
+
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    @patch.object(_ps, "PROXY_FNF_E1_PATH_THRESHOLD", 5)
+    def test_e1_still_respects_inject_budget(self):
+        """E1（只是又一次劝说）保留预算门：预算耗尽 ⇒ 不注入。"""
+        self._tf._FNF_SEEN[("sE1b", "")] = {"/a/b.py": 5}
+        ctx = self._ctx(session_id="sE1b", error_count={"fnf_new": 1})
+        with patch.object(_ps, "PROXY_LOOP_INJECT_BUDGET", 1):
+            _ps._INJECT_BUDGET_STATE["sE1b"] = 5
+            n_msgs = len(ctx.messages)
+            ctx = FnfEscalationStage().process(ctx)
+        self.assertEqual(len(ctx.messages), n_msgs)
+        self.assertFalse(hasattr(ctx, "fnf_escalation"))
+
+    @patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", True)
+    def test_output_metrics_degrades_on_import_failure(self):
+        """output_metrics 是旁路：读数异常必须降级为空指标，绝不抛出。"""
+        ctx = self._ctx(session_id="sM")
+        ctx.fnf_escalation = "e1"
+        import sys as _sys
+        _pl = _sys.modules["pipeline"]
+        with patch.object(_pl, "_import_loop_detection",
+                          side_effect=RuntimeError("boom")):
+            m = FnfEscalationStage().output_metrics(ctx)
+        self.assertTrue(m["e1"])
+        self.assertFalse(m["e3"])
+        self.assertEqual(m["metrics_error"], "RuntimeError")
+
 
 # ===========================================================================
 # RereadDetector — stage 12

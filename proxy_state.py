@@ -1688,19 +1688,105 @@ def _cast_config_value(value, cast):
         return str(value).lower() in ("1", "true", "yes")
     return value
 
-# Fallback: read PROXY_CLOUD_API_KEY from secret.local.conf if env var not set.
-# This ensures direct `python3 anthropic_proxy.py` also works (not just via
-# `./manage.sh` which sources the file before spawning the subprocess).
-if not PROXY_CLOUD_API_KEY:
-    _secret_path = os.path.join(_SCRIPT_DIR, "configs", "secret.local.conf")
-    _secret_env = _parse_conf_env(_secret_path)
-    if "PROXY_CLOUD_API_KEY" in _secret_env:
-        PROXY_CLOUD_API_KEY = _secret_env["PROXY_CLOUD_API_KEY"]
+# ---------------------------------------------------------------------------
+# Secrets: macOS login keychain (authoritative) with legacy conf fallback
+# ---------------------------------------------------------------------------
+# Secrets are stored in the login keychain as generic passwords:
+#   service = $PROXY_KEYCHAIN_SERVICE (default "llama.cpp-proxy")
+#   account = the variable name, e.g. "PROXY_CLOUD_API_KEY"
+#
+# Nothing is read from disk on the happy path. `configs/secret.local.conf`
+# survives only as a migration fallback for names the keychain does not hold
+# (non-macOS hosts, CI, fresh checkouts before `manage.sh secrets-import`).
+#
+# Manage entries with:
+#   security add-generic-password -s llama.cpp-proxy -a NAME -w 'value' -U
+#   security find-generic-password -s llama.cpp-proxy -a NAME -w
+#   security delete-generic-password -s llama.cpp-proxy -a NAME
+KEYCHAIN_SERVICE = os.environ.get("PROXY_KEYCHAIN_SERVICE", "llama.cpp-proxy")
 
-    # Also update anthropic_proxy module if already imported
+# Canonical secret names. Extra names found in the legacy conf still load.
+KEYCHAIN_SECRET_NAMES = (
+    "LLAMA_API_KEY",
+    "PROXY_CLOUD_API_KEY",
+    "KIMI_API_KEY",
+    "ZAI_API_KEY",
+    "BIGMODEL_API_TOKEN",
+)
+
+# Per-process cache so hot paths never spawn `security` twice for one name.
+_keychain_cache = {}
+
+
+def keychain_get(name, account=None):
+    """Read one secret from the macOS login keychain. Returns '' when absent.
+
+    Never raises: a missing/locked keychain is indistinguishable from an
+    unset secret, which degrades to the legacy conf fallback in
+    load_secret_env(). Results are cached until clear_keychain_cache().
+    """
     import sys as _sys
-    if "anthropic_proxy" in _sys.modules:
-        _sys.modules["anthropic_proxy"].PROXY_CLOUD_API_KEY = PROXY_CLOUD_API_KEY
+    if name in _keychain_cache:
+        return _keychain_cache[name]
+    value = ""
+    # PROXY_KEYCHAIN_DISABLE=1 keeps tests / shadow runs from silently picking
+    # up the developer's real production keys off the login keychain.
+    if _sys.platform == "darwin" and not os.environ.get("PROXY_KEYCHAIN_DISABLE"):
+        try:
+            value = subprocess.check_output(
+                ["security", "find-generic-password",
+                 "-s", KEYCHAIN_SERVICE,
+                 "-a", account or name,
+                 "-w"],
+                text=True, timeout=5, stderr=subprocess.DEVNULL,
+            ).strip()
+        except Exception:
+            value = ""
+    _keychain_cache[name] = value
+    return value
+
+
+def clear_keychain_cache():
+    """Drop cached keychain reads. Called by reload_config on SIGHUP so a
+    rotated keychain entry takes effect without a process restart."""
+    _keychain_cache.clear()
+
+
+def load_secret_env(legacy_path=None):
+    """Resolve the full secret env mapping: keychain first, legacy conf second.
+
+    Keychain wins per-name. The legacy file is consulted only for names the
+    keychain does not provide, so a partial keychain migration keeps working
+    while never letting stale plaintext shadow a rotated key.
+    """
+    result = {}
+    for name in KEYCHAIN_SECRET_NAMES:
+        value = keychain_get(name)
+        if value:
+            result[name] = value
+    legacy = _parse_conf_env(
+        legacy_path or RELOAD_SECRET_PATH
+        or os.path.join(_SCRIPT_DIR, "configs", "secret.local.conf")
+    )
+    for key, value in legacy.items():
+        result.setdefault(key, value)
+    return result
+
+
+# Populate PROXY_CLOUD_API_KEY plus every provider key_env at import time, so
+# direct `python3 anthropic_proxy.py` works without `./manage.sh` exporting the
+# environment first. Pre-existing env vars are never clobbered.
+_secret_env = load_secret_env()
+if not PROXY_CLOUD_API_KEY:
+    PROXY_CLOUD_API_KEY = _secret_env.get("PROXY_CLOUD_API_KEY", "")
+for _k, _v in _secret_env.items():
+    if _v and not globals().get(_k):
+        globals()[_k] = _v
+
+# Also update anthropic_proxy module if already imported
+import sys as _sys
+if "anthropic_proxy" in _sys.modules:
+    _sys.modules["anthropic_proxy"].PROXY_CLOUD_API_KEY = PROXY_CLOUD_API_KEY
 
 
 # ---------------------------------------------------------------------------
@@ -1854,6 +1940,9 @@ __all__ = [
     "_RELOAD_LOCK", "RELOAD_CONFIG_PATH", "RELOAD_SECRET_PATH", "_RELOAD_SPEC",
     # Config helpers
     "_parse_conf_env", "_cast_config_value",
+    # Secrets: login keychain (authoritative) + legacy plaintext conf fallback
+    "KEYCHAIN_SERVICE", "KEYCHAIN_SECRET_NAMES", "_keychain_cache",
+    "keychain_get", "clear_keychain_cache", "load_secret_env",
     # Intelligent model routing
     "PROXY_ROUTE_ENABLED", "PROXY_ROUTE_THRESHOLD_CHARS",
     "PROXY_CLOUD_BASE_URL", "PROXY_CLOUD_API_KEY", "PROXY_CLOUD_MODEL",

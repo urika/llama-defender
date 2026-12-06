@@ -145,6 +145,16 @@ def _mask_sensitive(headers_dict):
     return masked
 # --- log ---
 def log(msg, level="INFO"):
+    # 静默探针：X-Proxy-Log-Quiet 头标记的轻量健康检查（如 swe-eval
+    # provider_health_canary 的 "回复:ok"）逐阶段 INFO 日志会灌满主日志
+    # （实测占 94%），这里抑制所有 "  -> " 前缀的逐阶段 INFO 行（含
+    # [stage] completed in / Stage: init / Cache aligner / Forwarding 等），
+    # 保留 POST/Body/Body 摘要/REQ_SUMMARY/后端结果/WARN/ERROR 等结果面。
+    # 仅对显式标记的请求生效，无副作用；_log_ctx.quiet 由 do_POST 从 header
+    # 设置，请求结束随线程复位。
+    if (getattr(_ps._log_ctx, 'quiet', False) and level == "INFO"
+            and msg.startswith("  -> ")):
+        return
     ts = datetime.now().strftime("%H:%M:%S")
     sess = getattr(_ps._log_ctx, 'session_id', None)
     if sess:

@@ -337,5 +337,70 @@ class FnfEvFpEvictionTest(unittest.TestCase):
         self.assertIn(("sNew", MISSED), tf._FNF_EV_FP)
 
 
+class FnfFixRegressionTest(unittest.TestCase):
+    """2026-11-01 code-review 修复回归：FIFO 驱逐保护刚写入键 + 相对路径短路。"""
+
+    def setUp(self):
+        tf._FNF_EV_FP.clear()
+        tf._FNF_BLOCK_SEEN.clear()
+        tf._FNF_SEEN.clear()
+        tf._TEST_STATUS.clear()
+        tf._FNF_DIR_CACHE.clear()
+
+    def tearDown(self):
+        tf._FNF_EV_FP.clear()
+        tf._FNF_BLOCK_SEEN.clear()
+        tf._FNF_SEEN.clear()
+        tf._TEST_STATUS.clear()
+        tf._FNF_DIR_CACHE.clear()
+
+    def test_fifo_evict_protects_updated_head_key(self):
+        """真实缺陷场景：待更新键恰是最早插入项（dict 更新不改变插入顺序），
+        旧「先写再弹最早项」会把它自己弹掉 ⇒ 下一请求同证据重新注入。"""
+        cache = {}
+        key = ("sNew", MISSED)
+        cache[key] = "stale"
+        for i in range(511):
+            cache[(f"old{i}", "p")] = f"fp{i}"
+        self.assertEqual(len(cache), 512)
+        cache[key] = "fresh"                      # 更新，不改变位置
+        self.assertEqual(next(iter(cache)), key)  # 仍在首位
+        cache[("newest", "p")] = "fp-new"         # 超限 1 项，触发驱逐
+        self.assertEqual(len(cache), 513)
+        tf._fnf_fifo_evict(cache, 512, protect_key=key)
+        self.assertEqual(len(cache), 512)
+        self.assertIn(key, cache)                    # 没有被自己弹掉
+        self.assertEqual(cache[key], "fresh")
+        self.assertIn(("newest", "p"), cache)        # 新键存活
+        self.assertNotIn(("old0", "p"), cache)       # 弹的是次早项
+
+    def test_fifo_evict_normal_fifo_without_protect(self):
+        """无保护键 ⇒ 纯 FIFO：弹最早插入项。"""
+        cache = {f"k{i}": i for i in range(5)}
+        tf._fnf_fifo_evict(cache, 4)
+        self.assertNotIn("k0", cache)
+        self.assertEqual(list(cache), ["k1", "k2", "k3", "k4"])
+
+    def test_fifo_evict_noop_when_under_cap(self):
+        cache = {"a": 1, "b": 2}
+        tf._fnf_fifo_evict(cache, 10)
+        self.assertEqual(cache, {"a": 1, "b": 2})
+
+    def test_fifo_evict_shrinks_to_cap(self):
+        cache = {f"k{i}": i for i in range(10)}
+        tf._fnf_fifo_evict(cache, 3)
+        self.assertEqual(list(cache), ["k7", "k8", "k9"])
+
+    def test_untried_relative_path_short_circuits(self):
+        """相对路径（dirname 空）⇒ 直接空串，不把 CWD 的 ls 结果当证据。"""
+        self.assertEqual(tf._fnf_untried("sRel", "file.py", []), "")
+        self.assertEqual(tf._fnf_untried("sRel", "", []), "")
+
+    def test_untried_relative_path_does_not_touch_dir_cache(self):
+        """相对路径短路口不得污染 _FNF_DIR_CACHE。"""
+        tf._fnf_untried("sRel2", "sub/file.py", proven_root_pairs())
+        self.assertEqual(tf._FNF_DIR_CACHE, {})
+
+
 if __name__ == "__main__":
     unittest.main()

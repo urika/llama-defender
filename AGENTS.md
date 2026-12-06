@@ -211,6 +211,24 @@ LLAMA_BASE_URL=http://127.0.0.1:8081/v1 PORT=4000 python3 anthropic_proxy.py
 
 ---
 
+### 4.6 Qwen4-35B-A3B（GGUF + llama.cpp，2026-12-05 接入）
+
+- **引擎硬要求 ≥ v1.1.1**（PR #33626 `model: qwen4`，2026-12-03 合并，arch 名 `qwen4exp`）。
+  brew 版 0.3.0（2026-05-31 构建）与 brew stable 1.1.0（指向 11-26 提交）**都不支持**，
+  会报 `unknown model architecture: 'qwen4exp'`。仓库用上游官方二进制放在
+  `tools/bin/llama-b13004/`（binaries 与 `models/` 均被 .gitignore 覆盖）。
+- **配置**：`configs/qwen4-35b-a3b-llamacpp.conf`（`LLAMA_BACKEND=llama-server`），
+  权重 `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_M 两分片 35.18GB（分片 2 = engram 表）。
+- **四条关键旗标**（缺一即静默降级）：`--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`
+  （engram 11.5GB 走 SSD，RSS 28.7GB 而非 35.2GB）；`--spec-type draft-mtp --spec-draft-n-max 2`
+  （MTP head **内嵌** GGUF，`block_count=41`，**不要加 `-md`**）；`--reasoning-format deepseek`
+  （代理消费 `reasoning_content`）；`-np 1`（与 `PROXY_MAX_CONCURRENT=1` 配对）。
+- **实测**（M5 Pro/48GB）：冷启动 11s、decode **67 tok/s**、MTP accept **0.661**、KV q8_0@128K ≈1.53GiB。
+  1M 上下文不可用（KV 11.9GiB + prefill 超线性），现实档 128K。
+- **账本**：RSS 28.7GB → 与 kapitsa 二选一（AGENTS.md §8.1），并发恒 1。
+- 明细：[`docs/05-operations-changelog/qwen4-35b-llamacpp-deployment-20261205.md`](docs/05-operations-changelog/qwen4-35b-llamacpp-deployment-20261205.md)、
+  [`docs/06-reference-metrics/qwen4-35b-deployment-feasibility-20261205.md`](docs/06-reference-metrics/qwen4-35b-deployment-feasibility-20261205.md)
+
 ## 5. 测试策略
 
 测试使用统一的 Bash 入口 `test/run_tests.sh`。

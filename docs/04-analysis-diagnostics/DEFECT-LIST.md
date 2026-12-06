@@ -616,6 +616,16 @@
 | **验收（2026-10-30）** | 新增 `test/unit/test_context_overflow.py`（12 例：包装后分类/直接分类/超时不受影响/无环链/闩的同量级拦截·请求变大拦截·变小放行·跨会话隔离·TTL 过期·空输入·会话数上限）；unit **2163 passed** / signature / snapshot / trace 全绿。 |
 | **遗留** | ① 云端回退链今日实测不可用（cloud_errors 今日 156 条：503×108「down」、DNS 类 30 条、400×20、401×6「bad key」），且「emergency fallback to local」**零命中** ⇒ 云失败时的回落路径未被验证；② 客户端侧的「Invalid 'Authorization' header or token.」**不出自本代理**（代理日志与 cloud_errors 均 0 命中）⇒ 属客户端凭据问题，另案。 |
 
+### DEF-330: DEF-329 的链式分类被 `__context__` 污染 ⇒ 无关异常误判 413 终态并给正常会话打 300s 溢出闩（P1） — ✅ 已修复（2026-11-01）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | 代码 review 发现（无线上事故）：`_classify_exception` 对 `ValueError("bad json in cleanup")` 返回 `(413, context_window_exceeded, False)`；`anthropic_proxy` 随后执行 `_overflow_latch_set(raw_sid, total_chars)` ⇒ 该会话后续**同量级或更大**的请求被短路 413 **持续 300 秒**，且客户端按「不可重试」处理 → 与溢出毫无关系的正常会话被判死。 |
+| **根因** | DEF-329 的修复把分类改成「沿 `__cause__`/`__context__` 链找**第一个认识**的类型就返回」。但 `__context__` 是**隐式**链：Python 凡在 `except` 块内抛新异常都会自动挂上「当前正在处理的异常」。极普通的写法「捕获取 `ContextOverflowError` → 做清理 → 清理抛 `ValueError`」就会让本次 `ValueError` 的 `__context__` 指向**早已处理完的历史溢出** ⇒ 链上第一个「认识」的类型是历史溢出 ⇒ 误判 413 终态。触发条件不需要异常本身有任何溢出特征。 |
+| **修复（2026-11-01）** | 把分类拆成两层：`_classify_one(e)` 只判单层（识别返回三元组，**未识别返回 None**，不再直接落 500 兜底）；`_classify_exception(e)` 改为 **① 先判外层**——外层一旦被识别（哪怕识别成 `500 internal_error`）就以它为准、**不进链**；② **只有外层返回 None**（典型＝`pipeline.py:429` 的 `RuntimeError("Pipeline stage … failed") from e` 通用包装）才沿链向内逐层 `_classify_one`。DEF-329 主场景（包装溢出→413、包装超时→504）保持逐字节不变，污染路径被彻底堵死。 |
+| **同批修复（同一 review）** | ① `tool_filter` 新增 `_fnf_fifo_evict(cache, max, protect_key)`：原「先写再弹最早项」在**更新已存在 key**（dict 更新不改变插入顺序）且该 key 恰为最早插入项时会把自己刚写的条目弹掉 ⇒ 指纹缓存被弹使同证据重新注入（沉默失效）、tuid 账本被弹使历史块重计 `fnf_new`（E1 活性闸误开）；② `FnfEscalationStage` 的 **E3 硬断路移出 `_inject_budget_allow` 门**——`PROXY_LOOP_INJECT_BUDGET` 是「别对会话话太多」的软约束，一旦预算 < E3 阈值（如预算 10 < 阈值 16），软约束会系统性废掉最后安全阀，最需要断路的会话反而收不到断路；E1 保留预算门；③ `FnfEscalationStage.output_metrics` 加降级：指标面是旁路，deferred import / 账本读数异常不得打断响应（返回 `metrics_error` 而非抛出）；④ `_fnf_untried` 对相对路径（`dirname` 空）显式短路，避免把 CWD 的 `ls` 结果当证据。 |
+| **验收（2026-11-01）** | `test_context_overflow.py` +4 例（`__context__` 残留溢出/残留超时不得改写外层分类、包装层仍向内找真 cause、`_classify_one` 返回 None 契约）；`test_fnf_evidence.py` +6 例（FIFO 驱逐保护刚更新键、纯 FIFO、不超限 no-op、收缩到位、相对路径短路与其不污染目录缓存）；`test_pipeline_stages.py` +3 例（E3 绕过预算门、E1 仍受预算门、指标降级）。unit **2222 passed** / signature / snapshot / trace 全绿。 |
+
 ### DEF-331: 单测层真连生产后端 ⇒ 后端每次刷 25 条 model_not_found，且请求打在跑的真实引擎上（P2） — ✅ 已修复（2026-11-04）
 
 | 项 | 内容 |

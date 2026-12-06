@@ -129,7 +129,9 @@ def send_step(target_tokens, chars_per_token, step_idx):
     target_chars = int(target_tokens * chars_per_token)
     payload = generate_payload(target_chars, nonce, seed=step_idx * 7919 + 13)
     body = {
-        "model": "qwen3.8-27b-4bit",
+        # 27B 现役档为 splash-qwen38-27b-mlx，其对外 model id 如下（旧的
+        # rapid-mlx 别名 qwen3.8-27b-4bit 已随配置归档，Splash 会校验 model 名）。
+        "model": "mlx-community/Qwen3.8-27B-4bit",
         "max_tokens": MAX_OUTPUT_TOKENS,
         "stream": False,
         "messages": [{

@@ -375,8 +375,12 @@ run_promptfoo() {
   fi
 
   # Preflight: 影子环境只需真实后端（模型内容断言）——不再依赖生产代理。
+  # 鉴权: llama-server 从 LLAMA_API_KEY 强制校验（manage.sh 由钥匙串导出）；
+  # 不带头会 401 → 被误判不可达并静默 skip（2026-12-05 Qwen4 GGUF 接入实锤）。
   local backend="${LLAMA_BASE_URL:-http://127.0.0.1:8081/v1}"
-  if ! curl -sf --max-time 5 "${backend%/v1}/v1/models" >/dev/null 2>&1; then
+  local -a _pf_pre_auth=()
+  [[ -n "${LLAMA_API_KEY:-}" ]] && _pf_pre_auth=(-H "Authorization: Bearer $LLAMA_API_KEY")
+  if ! curl -sf --max-time 5 ${_pf_pre_auth[@]+"${_pf_pre_auth[@]}"} "${backend%/v1}/v1/models" >/dev/null 2>&1; then
     warn "backend not reachable at ${backend%/v1} — skipping promptfoo tier"
     warn "start it with: ./manage.sh start-backend"
     record "promptfoo" "skip" "backend not reachable"

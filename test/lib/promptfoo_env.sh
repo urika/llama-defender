@@ -82,8 +82,13 @@ pf_shadow_stop() {
 pf_shadow_start() {
   # 前置: 真实后端可达（模型内容断言的依赖; 不可达让调用方 skip）
   local backend="${LLAMA_BASE_URL:-http://127.0.0.1:8081/v1}"
-  if ! curl -sf --max-time 3 "${backend%/v1}/v1/models" >/dev/null 2>&1 \
-     && ! curl -sf --max-time 3 "${backend%/v1}/models" >/dev/null 2>&1; then
+  # llama-server 从 LLAMA_API_KEY 强制鉴权（manage.sh 由钥匙串导出）——探测必须
+  # 带同一个头，否则 401 会被误判为"后端不可达"并静默 skip 整个 tier
+  # （2026-12-05 接入 Qwen4 GGUF 时实锤）。
+  local -a _pf_auth=()
+  [[ -n "${LLAMA_API_KEY:-}" ]] && _pf_auth=(-H "Authorization: Bearer $LLAMA_API_KEY")
+  if ! curl -sf --max-time 3 ${_pf_auth[@]+"${_pf_auth[@]}"} "${backend%/v1}/v1/models" >/dev/null 2>&1 \
+     && ! curl -sf --max-time 3 ${_pf_auth[@]+"${_pf_auth[@]}"} "${backend%/v1}/models" >/dev/null 2>&1; then
     echo "  [pf-shadow] backend not reachable at ${backend%/v1} — cannot start"
     return 1
   fi
@@ -135,6 +140,8 @@ pf_shadow_start() {
   PROXY_AUTO_RECALL_ENABLED=false \
   PROXY_TOMBSTONE_RECALL_ENABLED=false \
   PROXY_CTX_LIMIT_ENABLED=false \
+  PROXY_THINKING_BUDGET_TOKENS=256 \
+  PROXY_THINKING_ANSWER_RESERVE=0 \
     python3 "$REPO_ROOT/anthropic_proxy.py" >>"$PF_LOG_DIR/proxy.log" 2>&1 &
   PF_PROXY_PID=$!
   # 影子代理已带着 conf 的 env 启动 ⇒ 立刻还原当前 shell 的环境,

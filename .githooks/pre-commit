@@ -219,9 +219,12 @@ if [[ "${SKIP_ARCHMETA:-0}" == "1" ]]; then
 else
   ARCHMETA="${ARCHMETA_HOME:-$HOME/APP/archmeta}"
   if [[ -f "$ARCHMETA/scripts/contract_fitness.py" ]]; then
+    # 显式接住退出码：不依赖「赋值语句保留 $?」这个细节，也避免后续中间
+    # 命令（echo/grep）覆盖 $? 后误判成败。
     OUT="$(python3 "$ARCHMETA/scripts/contract_fitness.py" cf3_tdd_credential 2>&1)"
-    if [[ $? -ne 0 ]]; then
-      echo "pre-commit(archmeta): cf3_tdd_credential FAIL——契约漂移，提交阻断（SKIP_ARCHMETA=1 可跳）" >&2
+    archmeta_rc=$?
+    if [[ $archmeta_rc -ne 0 ]]; then
+      echo "pre-commit(archmeta): cf3_tdd_credential FAIL (exit $archmeta_rc)——契约漂移，提交阻断（SKIP_ARCHMETA=1 可跳）" >&2
       echo "$OUT" | tail -6 >&2
       exit 1
     fi

@@ -660,6 +660,16 @@ _start_llama_server() {
         args+=(--chat-template-kwargs '{"enable_thinking":true}')
     fi
 
+    # 本地内部服务免鉴权：conf 中 `unset LLAMA_API_KEY` 会先被 _load_config
+    # 的钥匙串加载覆盖回去（llama-server 读该环境变量并强制校验），
+    # 故在 spawn 前临时摘除，使引擎不带 --api-key 校验。代理侧回落
+    # sk-1234 发送的 Bearer 头会被无鉴权引擎忽略，无副作用。
+    local _had_llama_api_key=0
+    if [[ -n "${LLAMA_API_KEY:-}" && "${LLAMA_NO_AUTH:-}" == "true" ]]; then
+        _had_llama_api_key=1
+        unset LLAMA_API_KEY
+    fi
+
     # Custom chat template override (e.g. fixed Qwen template)
     if [[ -n "${LLAMA_CHAT_TEMPLATE:-}" && -f "$LLAMA_CHAT_TEMPLATE" ]]; then
         local _template_content
@@ -675,6 +685,7 @@ _start_llama_server() {
     nohup "${LLAMA_SERVER_BIN:-llama-server}" "${args[@]}" >> "$LOGFILE" 2>&1 &
     local new_pid=$!
     echo "$new_pid" > "$PIDFILE"
+    (( _had_llama_api_key )) && export LLAMA_API_KEY
 
     info "进程已启动 (PID: $new_pid)，等待就绪..."
     _wait_for_ready "$new_pid" "llama-server"
@@ -942,6 +953,20 @@ _start_splash() {
     info "  配置: ${CYAN}$(_current_config_name)${NC}"
     info "  模型包: $LLAMA_MODEL"
     info "  地址: $LLAMA_HOST:$LLAMA_PORT"
+
+    # 一致性闸门（2026-12-05 opencode "Invalid ... stream event" 事故）：
+    # Splash 会校验请求里的 model 字段（其 --model 即 LLAMA_MODEL），而代理发送
+    # 的是 MODEL_NAME。两者不一致 ⇒ 每次本地请求 404 model_not_found ⇒ 代理
+    # **静默回退云端**（扣费 + 客户端收到跨后端流而报错）。宁可起不来也不要静默。
+    # 现有 splash conf（qwen36-optiq / qwen38-27b / qwen4-35b）均满足该等式。
+    if [[ -n "${MODEL_NAME:-}" && "$MODEL_NAME" != "$LLAMA_MODEL" ]]; then
+        error "配置错误：MODEL_NAME 必须与 LLAMA_MODEL 完全一致"
+        error "  MODEL_NAME = $MODEL_NAME"
+        error "  LLAMA_MODEL = $LLAMA_MODEL"
+        error "  （Splash 按 --model 校验请求；不一致会 404→静默云回退）"
+        error "  注：SIGHUP reload 解析 conf 时**不展开变量**，请写完整字面量。"
+        return 1
+    fi
 
     local args=(serve --model "$LLAMA_MODEL" --host "${LLAMA_HOST:-127.0.0.1}" --port "${LLAMA_PORT:-8081}")
     if [[ -n "${SPLASH_EXTRA_ARGS:-}" ]]; then
@@ -1262,12 +1287,16 @@ _stop_proxy() {
 # ------------------------------------------------------------
 # 辅助引擎默认启动（CONFIG_AUTOSTART_AUX，2026-10-21）
 # ------------------------------------------------------------
-# 激活 conf 可声明 CONFIG_AUTOSTART_AUX="embedgemma2 ..."（空格分隔；
-# 置空或删除该行可关闭默认启动）。主后端就绪后逐个拉起；单引擎失败
-# 仅告警不阻塞主服务。embedgemma2 为 CPU 引擎（-ngl 0，~0.3GB），
-# 与任何主后端共存安全。
+# 激活 conf 可声明 CONFIG_AUTOSTART_AUX="embedgemma2 ..."（空格分隔）。
+# 语义（与 AGENTS.md §4.1 对齐，2026-11-21 修正）：
+#   · 未声明该变量   → 缺省 embedgemma2（沿用 2026-10-21 行为）
+#   · 声明为非空值   → 启动该清单
+#   · 声明为空字符串 → **关闭**（不启动任何辅助引擎）
+# 旧实现用 ${VAR:-embedgemma2}，会把「空字符串」也回落到默认值，导致
+# 置空无法关闭（DEF-333）；改用 ${VAR-embedgemma2}，只在「未设置」时取默认。
+# 主后端就绪后逐个拉起；单引擎失败仅告警不阻塞主服务。
 _autostart_aux_engines() {
-    local list="${CONFIG_AUTOSTART_AUX:-embedgemma2}"
+    local list="${CONFIG_AUTOSTART_AUX-embedgemma2}"
     [[ -z "$list" ]] && return 0
     local name
     for name in $list; do
@@ -1510,7 +1539,8 @@ cmd_status() {
         fi
 
         local api_status
-        if curl -s --max-time 3 "http://$LLAMA_HOST:$LLAMA_PORT/v1/models" >/dev/null 2>&1; then
+        # 必须带鉴权头：llama-server 从 LLAMA_API_KEY 强制校验（_curl_engine 已封装）
+        if _curl_engine -s --max-time 3 "http://$LLAMA_HOST:$LLAMA_PORT/v1/models" >/dev/null 2>&1; then
             api_status="${GREEN}正常${NC}"
         else
             api_status="${RED}无响应${NC}"
@@ -1518,8 +1548,20 @@ cmd_status() {
         echo -e "  API ($LLAMA_HOST:$LLAMA_PORT): $api_status"
 
         local model_info
-        model_info=$(curl -s --max-time 3 "http://$LLAMA_HOST:$LLAMA_PORT/v1/models" 2>/dev/null | \
-            python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get('data') or d.get('models') or [{}])[0].get('id') or d.get('model','?'))" 2>/dev/null || echo "?")
+        # llama-server 返回 {"models":[{name,model}]}；OpenAI 兼容后端返回 {"data":[{id}]}
+        model_info=$(_curl_engine -s --max-time 3 "http://$LLAMA_HOST:$LLAMA_PORT/v1/models" 2>/dev/null | \
+            python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+for key in ('data','models'):
+    arr=d.get(key) or []
+    if arr:
+        row=arr[0]
+        print(row.get('id') or row.get('model') or row.get('name') or '?')
+        break
+else:
+    print(d.get('model') or d.get('id') or '?')
+" 2>/dev/null || echo "?")
         echo "  模型:     $model_info"
 
         if [[ -f "$LOGFILE" ]]; then

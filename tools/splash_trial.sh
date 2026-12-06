@@ -55,6 +55,14 @@ cmd_download(){
 cmd_baseline(){
   _assert_engine_idle || return 1
   info "arm B: rapid-mlx 27B baseline"
+  # 2026-12-06: rapid-mlx 27B 档 qwen3.8-27b-4bit 已归档（27B 收敛到 splash 档）。
+  # manage.sh switch 只认 configs/ 根，故臂 B 需先从 archived/ 临时恢复。
+  local src="configs/archived/qwen3.8-27b-4bit.conf"
+  local dst="configs/qwen3.8-27b-4bit.conf"
+  if [[ ! -f "$dst" && -f "$src" ]]; then
+    warn "arm B 配置已归档，临时从 archived/ 恢复（用完请移回）"
+    cp "$src" "$dst"
+  fi
   ./manage.sh switch qwen3.8-27b-4bit && ./manage.sh start-backend || { err "start failed"; return 1; }
   sleep 5
   "$0" bench 8081 rapidmlx-27b

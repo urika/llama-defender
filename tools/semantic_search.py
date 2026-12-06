@@ -76,12 +76,24 @@ SKIP_EXT = {".pyc", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".zip", ".
 # 引擎客户端
 # --------------------------------------------------------------------------
 def load_api_key(explicit=None):
-    """$LLAMA_API_KEY → --api-key → configs/secret.local.conf。"""
+    """--api-key → $LLAMA_API_KEY → 登录钥匙串 → configs/secret.local.conf。"""
     if explicit:
         return explicit
     key = os.environ.get("LLAMA_API_KEY", "")
     if key:
         return key
+    # 钥匙串优先于明文 conf（避免读取落盘的 legacy 密钥）
+    try:
+        import proxy_state  # 位于仓库根，调用方通常已 sys.path 注入
+    except Exception:
+        proxy_state = None
+    if proxy_state is not None:
+        try:
+            key = proxy_state.keychain_get("LLAMA_API_KEY")
+        except Exception:
+            key = ""
+        if key:
+            return key
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for cand in (os.path.join(here, "configs", "secret.local.conf"),
                  os.path.join(os.getcwd(), "configs", "secret.local.conf")):

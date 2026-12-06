@@ -95,7 +95,9 @@ def warmup(base: str, model: str, prompt: str, api_key: str,
                 obj = json.loads(data)
             except ValueError:
                 continue
-            if ttft_ms is None:
+            # 只把「首个真正产出 token 的增量」记为 TTFT；role-only / 空 delta 不算
+            delta = ((obj.get("choices") or [{}])[0] or {}).get("delta") or {}
+            if ttft_ms is None and (delta.get("content") or delta.get("reasoning_content")):
                 ttft_ms = int((time.time() - t0) * 1000)
             chunks += 1
             if obj.get("usage"):

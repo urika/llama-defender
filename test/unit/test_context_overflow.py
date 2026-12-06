@@ -78,6 +78,46 @@ class TestClassifyThroughWrapper(unittest.TestCase):
         chain = loop_detection._exception_chain(a)
         self.assertLessEqual(len(chain), 6)
 
+    def test_stale_context_overflow_does_not_hijack_outer_value_error(self):
+        """回归（2026-11-01 review）：`__context__` 隐式链污染不得改写分类。
+
+        Python 在 except 块内抛新异常会自动把「正在处理的异常」挂到
+        `__context__`。于是「捕获取溢出 → 做清理 → 清理抛 ValueError」会让
+        本次 ValueError 隐式链上带着**早已处理完的历史溢出**。若分类器沿链
+        取第一个认识的类型，就会把它判成 413「终态」，anthropic_proxy 随即
+        写下会话溢出闩 ⇒ 与溢出无关的正常会话被封 300s。
+        正确语义：外层已有明确分类（500 internal_error）就不看链。
+        """
+        stale = type("ContextOverflowError", (Exception,), {})("stale")
+        e = ValueError("bad json in cleanup")
+        e.__context__ = stale
+        self.assertEqual(loop_detection._classify_exception(e),
+                         (500, "internal_error", False))
+
+    def test_stale_context_timeout_does_not_hijack_outer_error(self):
+        """同上，历史 TimeoutError 也不得把无关外层异常改写成 504。"""
+        e = AttributeError("'NoneType' object has no attribute 'get'")
+        e.__context__ = TimeoutError("stale read timed out")
+        self.assertEqual(loop_detection._classify_exception(e),
+                         (500, "internal_error", False))
+
+    def test_wrapper_with_stale_context_still_finds_real_cause(self):
+        """外层是未识别包装层（RuntimeError）⇒ 仍向内看，取 __cause__ 的真溢出。"""
+        try:
+            try:
+                raise type("ContextOverflowError", (Exception,), {})("real")
+            except Exception as inner:
+                raise RuntimeError("Pipeline stage 'context_engine' failed") from inner
+        except Exception as w:
+            self.assertEqual(loop_detection._classify_exception(w),
+                             (413, "context_window_exceeded", False))
+
+    def test_classify_one_returns_none_for_unrecognized(self):
+        """`_classify_one` 契约：未识别返回 None（不落 500 兜底，交上层处理）。"""
+        self.assertIsNone(loop_detection._classify_one(RuntimeError("opaque wrapper")))
+        self.assertEqual(loop_detection._classify_one(KeyError("k")),
+                         (500, "internal_error", False))
+
 
 class TestOverflowLatch(unittest.TestCase):
     """会话级溢出闩：同量级短路 413；请求变小放行；TTL 过期放行。"""

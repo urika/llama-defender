@@ -332,6 +332,8 @@ class ProxyProcess(object):
         for k in ("LLAMA_API_KEY", "ZHIPU_API_KEY", "KIMI_API_KEY",
                   "ANTHROPIC_API_KEY"):
             env.pop(k, None)
+        # 影子代理不得从登录钥匙串读到开发机的真实密钥（云端须物理不可达）
+        env["PROXY_KEYCHAIN_DISABLE"] = "1"
         self.log_path = log_path
         self.log_fh = open(log_path, "w", encoding="utf-8")
         self.proc = subprocess.Popen(

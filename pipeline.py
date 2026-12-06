@@ -2487,8 +2487,11 @@ class FnfEscalationStage(PipelineStage):
         # E3 优先：会话干预饱和 ⇒ 硬断路（沿 L3 全摘）＋账本报告
         e3_threshold = int(getattr(_ps, "PROXY_FNF_E3_SESSION_THRESHOLD", 16))
         if total >= e3_threshold:
-            if not _inject_budget_allow(session_id, "fnf_e3"):
-                return ctx
+            # E3 **刻意不过 `_inject_budget_allow`**：该预算是「别对会话话太多」
+            # 的软约束（PROXY_LOOP_INJECT_BUDGET，缺省 0=不限），而 E3 是全摘
+            # 工具的最后安全阀。若把 E3 放进门里，一旦预算 < E3 阈值（如预算
+            # 10 < 阈值 16），软约束会系统性废掉硬断路——正是最需要断路的重
+            # 循环会话反而收不到断路。E1 保留预算门（它只是又一次劝说）。
             if getattr(ctx, "loop_level", 0) < 3 and isinstance(ctx.body, dict):
                 ctx.body["tools"] = []
             ctx.messages.append(loop_detection._fnfb_e3_message(
@@ -2530,14 +2533,23 @@ class FnfEscalationStage(PipelineStage):
         if not getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False):
             return None
         session_id = getattr(ctx, "session_id", "") or ""
-        loop_detection = _import_loop_detection()
-        tool_filter = _import_tool_filter()
         esc = getattr(ctx, "fnf_escalation", None)
+        # 指标面是旁路：deferred import 或账本读数异常不得影响响应（沿
+        # output_metrics 只做观测的契约，失败降级为空指标而非抛出）。
+        try:
+            loop_detection = _import_loop_detection()
+            tool_filter = _import_tool_filter()
+            total = loop_detection._fnfb_session_total(session_id)
+            max_path_count = tool_filter._fnf_max_seen_path(session_id)[0]
+        except Exception as _e:
+            _warn_diag("fnf_escalation_metrics", _e)
+            return {"e1": esc == "e1", "e3": esc == "e3",
+                    "metrics_error": type(_e).__name__}
         return {
             "e1": esc == "e1",
             "e3": esc == "e3",
-            "session_total": loop_detection._fnfb_session_total(session_id),
-            "max_path_count": tool_filter._fnf_max_seen_path(session_id)[0],
+            "session_total": total,
+            "max_path_count": max_path_count,
         }
 
 

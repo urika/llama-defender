@@ -153,25 +153,15 @@ def _detect_text_loop(tail_assistant, threshold=None, session_id="",
 
     return max_run, max_run >= threshold
 # --- _classify_exception ---
-def _classify_exception(e):
+def _classify_one(e):
+    """单层分类：识别则返回 (status, error_type, retryable)，**未识别返回 None**。
+
+    拆出来是为了让 `_classify_exception` 能「先判外层、外层不识再判内层」，
+    而不是「沿链找第一个认识的就返回」（后者会被 `__context__` 污染，见下）。"""
     import socket as _socket
     # 上下文工程引擎硬上限(§4.9): 会话该结束,而非失真压缩——413 不可重试
     if type(e).__name__ == "ContextOverflowError":
         return 413, "context_window_exceeded", False
-    # 2026-10-29 DEF-329: 阶段异常被 pipeline 包成 RuntimeError 后，原异常类型
-    # 只剩在 __cause__ 链上（raise ... from e）——分类器只看最外层类型 ⇒
-    # ContextOverflowError 落到兜底 500 unknown_error ⇒ 客户端按 5xx 无限重试
-    # （实测 699K chars 会话重试 1634 次，每次重传 70 万字符，顺带把 swap 顶到 96%）。
-    # 故：**沿 cause 链找最特异的已知类型**再分类（链上原异常优先于外层包装）。
-    for _cause in _exception_chain(e):
-        if type(_cause).__name__ == "ContextOverflowError":
-            return 413, "context_window_exceeded", False
-        if isinstance(_cause, (TimeoutError, _socket.timeout)):
-            return 504, "timeout_error", True
-        if isinstance(_cause, (BrokenPipeError, ConnectionResetError)):
-            return 499, "client_closed", False
-        if isinstance(_cause, (ConnectionError, ConnectionRefusedError)):
-            return 503, "backend_unavailable", True
     exc_name = type(e).__name__
     msg = str(e).lower()
     if isinstance(e, (TimeoutError, _socket.timeout)) or "timeout" in exc_name.lower():
@@ -189,6 +179,41 @@ def _classify_exception(e):
         return 503, "backend_unavailable", True
     if isinstance(e, (KeyError, TypeError, AttributeError, NameError, ValueError)):
         return 500, "internal_error", False
+    return None
+
+
+def _classify_exception(e):
+    """异常 → (HTTP status, error_type, retryable)。
+
+    DEF-329（2026-10-30）背景：阶段异常被 pipeline 包成
+    `RuntimeError("Pipeline stage 'context_engine' failed: …") from e` 后，原
+    异常类型只剩在 `__cause__` 链上；旧实现只看最外层类型 ⇒
+    `ContextOverflowError` 落到兜底 500 `unknown_error` ⇒ 客户端按 5xx 无限
+    重试（实测 699K chars 会话重试 1634 次，每次重传 70 万字符，把 swap 顶到
+    96%）。所以要看穿包装。
+
+    实现分两步，**顺序是关键**：
+      ① 先对**外层异常**跑完整规则集；只要它被识别（哪怕识别成 500
+         internal_error），就以它为准，**不进入链**。
+      ② 只有当外层完全未识别（返回 None，典型就是上面那种通用 RuntimeError
+         包装）时，才沿 `__cause__`/`__context__` 链向内逐层分类。
+
+    为什么不能「沿链找第一个认识的」（2026-11-01 review 修）：`__context__`
+    是**隐式**链，Python 凡在 `except` 块内抛新异常都会自动挂上当前正在处理的
+    异常。于是「捕获取溢出 → 做清理 → 清理抛 ValueError」这种极普通的写法，
+    会把**早已处理完的历史溢出**挂到本次 ValueError 上；沿链取第一个认识的
+    就会把它判成 413「终态」，anthropic_proxy 随即写下会话溢出闩
+    （`_overflow_latch_set`）⇒ 一个跟溢出无关的正常会话被封 300s。
+    ① 先判外层则杜绝这条路径：外层 ValueError 已有明确分类（500
+    internal_error），不必也不该再看历史。"""
+    direct = _classify_one(e)
+    if direct is not None:
+        return direct
+    # 外层未识别（包装层）⇒ 向内看；`_exception_chain` 首个元素是 e 自身，跳过
+    for _cause in _exception_chain(e)[1:]:
+        hit = _classify_one(_cause)
+        if hit is not None:
+            return hit
     return 500, "unknown_error", False
 
 
@@ -196,8 +221,13 @@ def _exception_chain(e, max_depth=6):
     """异常 cause 链（__cause__ 优先，其次 __context__），去环、限深。
 
     用途：让错误分类能看穿 pipeline 的 RuntimeError 包装（§4.9 413 回退的
-    前提是「能识别 ContextOverflowError」）。先内后外（cause 在前）——
-    最内层通常是真正的原始异常。
+    前提是「能识别 ContextOverflowError」）。
+
+    **返回顺序 = 外层→内层**（`out[0]` 是 e 自身，最内层在末尾）。这不是
+    「最特异优先」的顺序，而是刻意的：分类语义以「实际传播出来的异常」为准，
+    只有当外层类型未被识别（如通用包装 RuntimeError）时才该继续向内看；
+    反过来先内后外会让 `__context__` 里残留的历史异常冒充本次错误
+    （详见 `_classify_exception` 内的理由注释）。
     """
     out = []
     seen = set()
@@ -811,6 +841,8 @@ __all__ = [
     "_compute_text_similarity",
     "_detect_text_loop",
     "_classify_exception",
+    "_classify_one",
+    "_exception_chain",
     "_detect_blocker_pattern",
     "_build_blocker_message",
     "_build_tool_use_map",

@@ -9,7 +9,7 @@ cache_fetch/cache_store、schedule、Metal memory 等行，
 
 用法:
   python3 tools/analyze_backend_perf.py                          # 全量日志（自动识别模型段）
-  python3 tools/analyze_backend_perf.py --model qwen3.8-27b-4bit # 按模型名过滤（支持别名/路径子串）
+  python3 tools/analyze_backend_perf.py --model splash-qwen38-27b-mlx # 按模型名过滤（支持别名/路径子串）
   python3 tools/analyze_backend_perf.py --model mlx-community/Qwen3.8-27B-4bit
   python3 tools/analyze_backend_perf.py --log /path/to/log       # 指定日志文件
   python3 tools/analyze_backend_perf.py --start-line 65141       # 从指定行号开始解析
