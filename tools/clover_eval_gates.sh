@@ -3,7 +3,7 @@
 # Clover-35B-A3B-Preview 四门评估（队列项 clover-eval-1101）
 # ------------------------------------------------------------
 # ① 加载冒烟（1 分钟，出非空输出）
-# ② 质量门 v3 = tools/knowledge_gate_9b.py（62 金标 / 7 类，通过线 overall≥0.75
+# ② 质量门 v3 = tools/knowledge_gate.py（62 金标 / 7 类，通过线 overall≥0.75
 #    且 unanswerable=1.0；基线：官方 27B@Splash1.5.0 PASS 59/62 = 95.2%）
 # ③ 思考分布探针（4096 预算，看 content/reasoning 字符分布——扩散解码的已知坑：
 #    思考型模型可能"消耗 4096 token 但输出全空"）
@@ -148,7 +148,7 @@ PY
 
 # ---------- 门 ② 质量门 v3 ----------
 info "门② 质量门 v3（62 金标 / 7 类，直连 ${BASE}）"
-python3 tools/knowledge_gate_9b.py --base "$BASE" --model "$MODEL" 2>&1 | tail -18
+python3 tools/knowledge_gate.py --base "$BASE" --model "$MODEL" 2>&1 | tail -18
 gate2_rc=$?
 if [[ "$gate2_rc" -eq 0 ]]; then ok "门② 通过（overall≥0.75 且 unanswerable=1.0）"; else warn "门② 未通过（exit ${gate2_rc}）——详见 logs/knowledge_gate/"; fi
 

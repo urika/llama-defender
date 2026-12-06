@@ -582,7 +582,7 @@ SHORT decode: wall=0.37s  pred=112  decode=335.0  ttft=38ms  draft=98/97
 
 ## 质量门 v3 跨模型基线（2026-10-27）
 
-> 口径：`tools/knowledge_gate_9b.py` 62 条金标 / 7 类，直连引擎（不经代理），temperature=0，
+> 口径：`tools/knowledge_gate.py` 62 条金标 / 7 类，直连引擎（不经代理），temperature=0，
 > **显式 `enable_thinking=false`**（2026-10-27 新增 `--thinking` 开关；thinking-on 引擎会把
 > 768 max_tokens 烧在 `reasoning_content` 上致 content 空/截断——optiq 实测 11/13→13/13 的
 > extraction 差异即由此产生，跨模型比较必须统一 thinking-off）。
@@ -743,3 +743,42 @@ SHORT decode: wall=0.37s  pred=112  decode=335.0  ttft=38ms  draft=98/97
 | （Splash 新版本长稳态） | 116–117 | — | 93.5% | 运行 ~24h 后退化值，重启恢复 |
 
 结论：Kapitsa 在短 prompt decode 上比 Splash OptiQ 快 ~7%（212 vs 199），但 64K 冷 prefill 慢 ~27%（1456 vs 1988），且质量门低 1.6pp（summary 弱）。短输出/高吞吐场景选 Kapitsa；质量敏感/长上下文选 Splash OptiQ。
+
+
+---
+
+## Ornith 1.5 9B 基线（2026-12-06，wiki QA 调研配套）
+
+配置 `ornith-9b`（rapid-mlx 1.0.2 MLX + Ornith-1.5-9B-MLX-4bit，4.7GB，hybrid GDN，:8084 独立辅助引擎）。原始数据：`logs/baselines/ornith-9b-mlx-20261206.json`。直连 :8084（绕过代理），temperature=0，预热后测。
+
+### decode（短 prompt，256 tok，3 跑）
+| run | tok/s |
+|---|---|
+| 1 | 54.1 |
+| 2 | 54.8 |
+| 3 | 55.1 |
+| **均值** | **54.6** |
+
+### 冷 prefill 阶梯（首部 nonce 破缓存）
+| 上下文 tokens | prefill tok/s |
+|---|---|
+| 4K | 1,351 |
+| 16K | 1,347 |
+| 32K | 1,258 |
+| 64K | 1,042 |
+
+读法：prefill 衰减平缓（hybrid GDN 的 O(1)/token 特性），64K 冷 prefill ~54s；decode 54.6 tok/s。
+
+### 对比口径说明
+- 本测（MLX 54.6 tok/s）与 KGP Talkie 受控对比（RTX 5090 CUDA 裸模型 192 tok/s）**不可直接比**：平台、是否带 draft head、是否过代理均不同。KGP 表中 Ornith 关 draft 192 / 开 draft 最高 352 tok/s（counting），那个 192 是裸模型。
+- 两引擎共存代价：启动 9B 后系统 swap 由 9.8/11GB 涨至 13/13.3GB（近满），印证 AGENTS.md §4.1「主引擎+9B 不可同时常驻」的换页警告。本测后已停掉 9B。
+
+### 质量侧
+- 金标 `test/fixtures/knowledge_gate.json`（62 条 / 7 类）此前已验证本模型通过（详见 `knowledge_gate` 报告）；效果对比调研见 `docs/06-reference-metrics/small-model-wiki-qa-effect-comparison-20261206.md`。
+
+
+### 补充 A/B（2026-12-06，停 35B 独占 vs 共存）
+应用户要求停掉 Qwen4 35B 后在独占内存环境重测 9B：decode **54.6 tok/s（与共存时完全相同）**，
+prefill 4K→64K 1356→1037 tok/s（同量级）。说明 `swap used 13/13.3GB` 但 `memory_pressure free 81%`
+时是压缩/非活跃页而非活跃磁盘换页，**并未拖慢推理**——两引擎共存的代价在内存占用与准入风险，
+不在此测得的 decode。测后已停 9B、恢复 Qwen4 生产（PID 62466）。

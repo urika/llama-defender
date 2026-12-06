@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""9B 知识/能力质量门（knowledge quality gate v2）。
+"""通用知识/能力质量门（knowledge quality gate v3）。
 
-金标集: test/fixtures/knowledge_gate_9b.json（45 条 / 7 类；v2 2026-10-15）
-执行:   直连 aux 引擎 :8084（OpenAI chat 格式），不经过 :4000 主代理 —— 批期安全。
+> 2026-12-06 由 knowledge_gate_9b.py 改名而来：名字里的 "9b" 是历史遗留
+> （最初为 Ornith-9B 设计），本工具实际是**通用质量门**——`--base` / `--model`
+> 可指向任意引擎（:8081 主引擎 / :8084 辅助引擎 / 云端），Clover/Qwen 等档均复用。
+> 金标文件名同步由 knowledge_gate_9b.json 改为 knowledge_gate.json。
+
+金标集: test/fixtures/knowledge_gate.json（62 条 / 7 类；v2 2026-10-15，v3 沿用）
+执行:   直连目标引擎（默认示例为 aux :8084，OpenAI chat 格式），不经过 :4000 主代理 —— 批期安全。
 评分:   纯确定性（stdlib only），无 LLM 裁判，可复现。
 
 类别与判分:
@@ -21,11 +26,11 @@
   各类达标 + unanswerable=1.0 + overall ≥ 0.75 → exit 0，否则 exit 1。
 
 用法:
-  python3 tools/knowledge_gate_9b.py                 # 全量
-  python3 tools/knowledge_gate_9b.py --case A01      # 单条
-  python3 tools/knowledge_gate_9b.py --cat coding    # 单类（v2）
-  python3 tools/knowledge_gate_9b.py --limit 3       # 冒烟
-  python3 tools/knowledge_gate_9b.py --base http://127.0.0.1:8084/v1
+  python3 tools/knowledge_gate.py                 # 全量
+  python3 tools/knowledge_gate.py --case A01      # 单条
+  python3 tools/knowledge_gate.py --cat coding    # 单类（v2）
+  python3 tools/knowledge_gate.py --limit 3       # 冒烟
+  python3 tools/knowledge_gate.py --base http://127.0.0.1:8084/v1
 
 coding exec 安全说明: 模型代码经 import 白名单 + 危险内建/dunder 黑名单扫描，再以
 `python3 -I -c` 子进程执行（隔离模式，RLIMIT_CPU=6s，wall timeout 15s），仅本机
@@ -43,7 +48,7 @@ from datetime import datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_FIXTURE = REPO_ROOT / "test" / "fixtures" / "knowledge_gate_9b.json"
+DEFAULT_FIXTURE = REPO_ROOT / "test" / "fixtures" / "knowledge_gate.json"
 DEFAULT_BASE = "http://127.0.0.1:8084/v1"
 DEFAULT_MODEL = "ornith-ai/Ornith-1.5-9B-MLX-4bit"
 THINKING_ON = False   # --thinking 时置 True（见 chat() 注）
@@ -462,7 +467,7 @@ def run_case(base, model, case):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="9B 知识服务质量门")
+    ap = argparse.ArgumentParser(description="通用知识服务质量门")
     ap.add_argument("--fixture", default=str(DEFAULT_FIXTURE))
     ap.add_argument("--base", default=DEFAULT_BASE)
     ap.add_argument("--model", default=DEFAULT_MODEL)
@@ -497,7 +502,7 @@ def main():
 
     thresholds = fx["thresholds"]
     results = []
-    print(f"=== 9B 知识服务质量门 | {len(cases)} cases | {args.base} ===")
+    print(f"=== 通用知识服务质量门 | {len(cases)} cases | {args.base} ===")
     for i, c in enumerate(cases, 1):
         ok, detail, calls, ms = run_case(args.base, args.model, c)
         results.append({"id": c["id"], "cat": c["cat"], "pass": ok,

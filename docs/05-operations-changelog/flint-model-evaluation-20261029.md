@@ -54,7 +54,7 @@
 
 ## 四、判读边界（不可外推的部分）
 
-1. **本门只测知识与格式**（62 条 / 7 类，`test/fixtures/knowledge_gate_9b.json`），
+1. **本门只测知识与格式**（62 条 / 7 类，`test/fixtures/knowledge_gate.json`），
    **不含 agentic 能力**（resolve 率、墙钟、多轮工具编排）。P3 终裁已明确：模型层证据
    ＝吞吐面＋本门，agentic 结论必须来自批跑（`exp-20261024-p0-northstar-repro` 类）。
 2. **直连引擎、不经代理**：未经 F1/F2/F3'/压缩/路由等代理层加工；生产表现可能不同。
@@ -94,5 +94,5 @@ embedgemma2），内存恢复正常。**这正是互斥纪律要防的场景**�
 | flint-40b 复跑（PASS） | `logs/knowledge_gate/gate-20261029-013311.json` |
 | flint-iq3（PASS） | `logs/knowledge_gate/gate-20261029-014938.json` |
 | **flint-4bit（PASS，最新）** | `logs/knowledge_gate/gate-20261029-030341.json` |
-| 质检工具 | `tools/knowledge_gate_9b.py`（62 条金标 / 7 类，`--thinking` 开关控制思考预算） |
+| 质检工具 | `tools/knowledge_gate.py`（62 条金标 / 7 类，`--thinking` 开关控制思考预算） |
 | 现役基线 | `docs/06-reference-metrics/BENCHMARK.md` §质量门 v3 跨模型基线 |

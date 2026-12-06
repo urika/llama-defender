@@ -234,7 +234,7 @@ pkill -f "kapitsa serve"; ./manage.sh switch splash-qwen36-35b-optiq && ./manage
 
 ## 七、质量门口径订正：同预算复测（2026-10-29 08:0x）
 
-> **订正动机**：上一轮 Flint 88.7% 与 optiq 93.5% 是**不同预算口径**（Flint 跑在 768 max_tokens，长思考/长输出被截断）。给 `knowledge_gate_9b.py` 加 `--max-tokens` 后做四格同口径复测（4096 预算、temp 0）。
+> **订正动机**：上一轮 Flint 88.7% 与 optiq 93.5% 是**不同预算口径**（Flint 跑在 768 max_tokens，长思考/长输出被截断）。给 `knowledge_gate.py` 加 `--max-tokens` 后做四格同口径复测（4096 预算、temp 0）。
 
 ### 四格结果（62 条 / 7 类）
 

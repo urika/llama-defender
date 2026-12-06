@@ -154,5 +154,5 @@ splash 仅失手 C01/C06（summary 4/6，与 flash 同类）；tagging 8/8 全�
 3. Ollama registry（家族/视觉塔/下载量）：https://ollama.com/library/ornith-1.5
 4. 本仓 `docs/05-operations-changelog/ornith-15-integration-20260826.md`（MLX 版本清单）
 5. 本仓 `docs/02-architecture-design/local-stack-and-training-feasibility-20260830.md`（开箱可训结论）
-6. 本仓质量门（commit `62de9d0`）：`test/fixtures/knowledge_gate_9b.json` + `tools/knowledge_gate_9b.py`
+6. 本仓质量门（commit `62de9d0`）：`test/fixtures/knowledge_gate.json` + `tools/knowledge_gate.py`
 7. 级联设计（Tier 2 定位）：`docs/02-architecture-design/decision-cascade-rules-jev-escalation-20261013.md`
