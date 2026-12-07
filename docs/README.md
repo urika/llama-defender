@@ -134,6 +134,7 @@ docs/
 | 文档 | 说明 |
 |------|------|
 | `DEFECT-LIST.md` | 功能缺陷清单（DEF-001…，30 项缺陷含根因、修复、遗留问题） |
+| `looped-qwen4-loopcd-impact-analysis-20261208.md` | Looped Qwen4 + LoopCD 性能/效果调研：初始 +18.3pp 被作者更正为 +0.8pp；整体质量持平、结构化任务省思考 token、decode 降 1/3；与 150 tok/s 目标冲突 |
 | `dead-loop-analysis-report.md` | Claude Code 死循环分析与代理层优化报告 |
 | `message-analysis-20260602.md` | 报文深度分析报告（197K chars / 56K tokens 膨胀晚期诊断） |
 | `swe-empty-patch-rootcause-20260903.md` | swe 实例空 patch 根因调查与窗口深度验证（fifo 24→80 判定实验） |
@@ -213,6 +214,7 @@ docs/
 
 | 文档 | 说明 |
 |------|------|
+| `papers/` | **参考论文 PDF**（arXiv 原文 4 篇）：Apple LoopCD（2610.02185，sushi `--loopcd-*` 的算法来源）、BaseRT、vllm-mlx、MLX benchmark；含 README 索引 |
 | `api-and-operations-guide.md` | **对外操作与 API 手册**：面向 `agent_go` / 运维人员的命令、结构化 API、配置文件、生命周期事件速查 |
 | `agent-client-credentials-20261020.md` | **本机 Agent 客户端凭证与 OpenCode 配置**：凭证映射表、`~/.zshenv` vs `~/.zshrc` 放置约定、`{env:VAR}` 用法与 GUI 启动陷阱、provider/MCP 清单（含 volcengine 下线）、Claude Code 权限文件脱敏与验收清单 |
 | `speed-200tps-conditions-20261029.md` | **「200+ tok/s」条件定量结论**：本机 12 样本复测（上限 215.4 tok/s）＋核心定量关系 `tok/s ≈ 36 × tok/cycle`（步频恒定、唯一可调量是草稿接受率）；五条件清单、与官方 210／unsloth 220／llmcheck 68–96 逐条对齐；两个反直觉实测（关思考更慢、`reasoning_effort:none` 不透传）与生产逼近 200 的杠杆 |
