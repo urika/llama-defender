@@ -3,7 +3,8 @@
 > 问题：把 Qwen4-35B-A3B 加上循环深度（Looped）+ LoopCD-Hidden（ω=0.15, ref=first）后，
 > 对**效果（质量）**和**性能（decode 速度/内存）**到底有什么影响？是否值得在本仓生产档部署？
 >
-> 状态：**调研结论，未部署**（sushi 引擎已装 1.9.2、sidecar 已下、pack 下载中；生产仍为 Splash 单遍 Qwen4）。
+> 状态：**已完成本机实测**（2026-12-08）：sushi 1.9.2 + t3 sidecar + 4bpw pack，LoopCD 开/关对照完成；
+> 生产已恢复为 Splash 单遍 Qwen4（healthy/ready）。
 
 ## 一、最重要的更正：最初的"+18.3pp"是假象
 
@@ -74,9 +75,32 @@ Jason Titus 博客 **2026-12-07 UPDATE** 自己推翻了 12-04 初版的结论�
 - 本地下载解读原文: `~/Downloads/Apple-LoopCD-论文解读-2026-12-07.md`
 - 试跑工具: `tools/loopcd_trial_probe.py`（pack 下载后的验收探针）
 
-## 六、风险与未决
+## 六、本机实测结果（2026-12-08，M5 Pro 48GB）
 
-- 试跑尚未完成（pack 下载中），本仓真实 decode/质量数字待填
+### 环境
+- sushi 1.9.2 + pack `beamster/Qwen4-35B-A3B-Sushi-STQ-4bpw`（57GB，4bpw，KLD 0.0499）
+- sidecar `models/Looped-Qwen4-35B-A3B/sushi/default_t3`（22.8MB）
+- 启动：`sushi serve --model <pack> --loop <t3> --loop-depth 3 --loopcd-omega 0.15 --loopcd-ref first --ctx-size 32768 --kv-quant 8 --qwen-gdn 16 --port 12345`
+- 元数据确认：`loop.active=true, depth=3, cd_omega=0.15, cd_ref=first, source=flag` ✅；日志 `layers 12..27 run 3 passes ... cd=0.150/first/per_stream`
+
+### 对照结果（同一探针 tools/loopcd_trial_probe.py，3 题温度 0）
+| 指标 | LoopCD 开（T=3, ω=0.15） | 关闭（--no-loop 单遍） | 差异 |
+|---|---:|---:|---|
+| **有效 decode** | **95.8 tok/s** | **227.3 tok/s** | 循环慢 **2.4×** |
+| 质量（首都/黑洞/1+1） | 3/3 正确 | 3/3 正确 | 持平 |
+| 首题 wall | 0.83s | 0.40s | — |
+| 黑洞题 wall / tokens | 3.17s / 161 | 2.32s / 183 | 循环慢 0.85s，但思考 token 少 12%（161 vs 183） |
+
+### 结论
+- **LoopCD 参数确实生效**（元数据 + 日志双重确认），质量无回归
+- **decode 95.8 tok/s 远低于 150 目标**——即使单遍 227 tok/s，循环 3 遍仍只有 ~42%
+- 与调研预测一致（循环慢 1.8–3×）；黑洞题循环 wall 3.17s vs 单遍 2.32s（**更慢**），但思考 token 少 12%（161 vs 183）——这对应调研中"结构化任务思考 token 减半"的趋势，只是 token  reductions 尚不足以抵消 3 passes 成本，**单 token 速率没救回来**
+- **生产决策**：不替换生产档；恢复 Splash 单遍 Qwen4（12-08 降内存参数保留），state=healthy/ready
+
+## 七、风险与未决
+
+- 本机实测为 3 题轻量探针，非完整 8 基准；"结构化任务省思考 token"仅一个样本点（黑洞题）
+- 完整 8 基准来自特定模型/参数/种子口径，跨任务保修单不存在
 - 8 基准来自特定模型/参数/种子口径，跨任务保修单不存在
 - "整体持平"结论依赖修正后的评测协议（公平 wrap-up + 3 seeds），若本仓场景不同需独立验证
 - sushi 为实验性引擎（`--loop` 标记 experimental），生产化前需稳定性验证
