@@ -170,6 +170,7 @@ docs/
 
 | 文档 | 说明 |
 |------|------|
+| `current-config-stress-test-20261208.md` | 当前 qwen4-35b 配置（weights=auto+state=bf16）压测：并发1/2/4 单请求 decode 106/83/52（总吞吐不变），64K 上下文 21s wall（前缀命中95%），内存全程 normal |
 | `opencode-subagent-concurrency-fix-20261205.md` | **OpenCode 多 subagent 并发：会话隔离 + 代理并发闸门修复（DEF-334~339）**：9 个逻辑会话塌缩成 1 个 key（代理不认 `x-opencode-session-id` ⇒ 走 `md5(ip:ua:date)` 无头回退）→ prefix 判定/req_count/循环状态/路由状态全跨会话互串；容量 1 的全局闸门把全部会话串行化（闸门等待占总时延 85–97%，TTFT p95=53.7s 而真实后端耗时仅 1.0–1.5s）；dedup 无 session 维度 ⇒ 跨会话同 body 互杀 429。修法＝新增 `session_identity.py` + `PROXY_MAX_CONCURRENT=2` 对齐 `KAPITSA_SLOTS=2` + dedup 带 session + 闸门重建单一入口 + 新增 `queue_wait_ms` 指标 + RESCUE 感知 thinking；附修复前后实测对照与运维要点 |
 | `session-cache-ttl-and-log-hygiene-20261104.md` | **缓存退出机制盘点 + 会话表 TTL + 日志轮转/清理 + 批间重置首跑**：四层缓存里只有 recurrent state 与 SSD 层之外的两层真会退出（Metal KV 池 `reclaimable=0` 无回收候选、`--idle-release` 只卸权重、代理会话表只封条数不封体量且无 TTL）；新增 `session_cache.py`（TTL 3600s / 条数 1000 / 总字符 32M，三旋钮可热生效，调用方零改动）+ `manage.sh rotate-logs`（copytruncate，.1 只留尾部 50MB）+ `manage.sh cleanup-logs`（分层保护 rerun gate 输入与历史证据子树）；含批界重置实跑数据与 4 条遗留 |
 | `unit-test-live-backend-leak-20261104.md` | **单测层真连生产后端 ⇒ 后端刷 5,895 条 model_not_found（DEF-331）**：根因＝truncation 的 LLM 压缩助手未 mock 时按 proxy_state 默认值真连 :8081 且带生产后端不服务的默认模型码（用例只断言压缩是否触发 ⇒ 泄漏隐形）；修复＝`test/lib/config_sentinel.py` 新增 live-backend 硬门（回环 urlopen 就地拦截并让整层失败）+ 5 个单测文件补 mock；附每轮 25 真请求 + ~30 探活对批期的污染面与「单测可能触发付费云回退」的隐患 |
