@@ -97,6 +97,21 @@ Jason Titus 博客 **2026-12-07 UPDATE** 自己推翻了 12-04 初版的结论�
 - 与调研预测一致（循环慢 1.8–3×）；黑洞题循环 wall 3.17s vs 单遍 2.32s（**更慢**），但思考 token 少 12%（161 vs 183）——这对应调研中"结构化任务思考 token 减半"的趋势，只是 token  reductions 尚不足以抵消 3 passes 成本，**单 token 速率没救回来**
 - **生产决策**：不替换生产档；恢复 Splash 单遍 Qwen4（12-08 降内存参数保留），state=healthy/ready
 
+## 六·补、Splash 降内存参数 A/B（2026-12-08，与本主题相关的引擎调优）
+
+生产档 `splash-qwen4-35b.conf` 的四参数试验与回退：
+
+| 配置 | decode（3 请求均值） | TTFT p50 | Metal | 压力 |
+|---|---:|---:|---:|---|
+| 调优前（原参数） | ~135–163 | ~550ms | 26GB | warning |
+| 四参数（+expert-memory 16G +ple-memory 2G） | ~105 | 97ms | 20.2GB | normal |
+| **回退后（仅 weights=auto + state-format=bf16）** | **~120（+14%）** | **41ms** | **20.5GB** | normal |
+
+**结论**：
+- `--weights auto`（Q8_0）+ `--state-format bf16` 省内存（Metal 26→20.5GB）且不拖 decode
+- `--expert-memory`/`--ple-memory` 流式是 decode 瓶颈（去掉后 +14%、TTFT 97→41ms），已回退（提交 85db40b）
+- swap ~10.6GB 是宿主（IDE/agent/多 wiki 服务）问题，引擎侧降内存不解决；需系统 purge 或减负载
+
 ## 七、风险与未决
 
 - 本机实测为 3 题轻量探针，非完整 8 基准；"结构化任务省思考 token"仅一个样本点（黑洞题）
