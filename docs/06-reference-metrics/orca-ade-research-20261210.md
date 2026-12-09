@@ -46,20 +46,73 @@ Claude Code、Codex、Grok、Gemini、Cursor、GitHub Copilot、**OpenCode**、A
 | Diff 行内评论回传 agent | ✅ | 有限 |
 | CLI 驱动环境 | ✅ | 部分 |
 
-## 四、与本仓（llama.cpp 代理栈）的关系——值得关注点
+## 四、五类场景能力矩阵（协作编程 / 设计 / 测试 / 信息收集 / 决策）
+
+> 基于 orca.dev 官网演示与能力表整理（2026-12-10）。Orca 是**编排层而非模型**——以下每项能力都由它调度的底层 CLI agent 完成；Orca 提供隔离、派单、评审、集成、界面与自动化。
+
+### 总览
+
+| 场景 | Orca 的核心作用 |
+|---|---|
+| 协作编程 | worktree 隔离 + Coordinator/Worker 拆解 + diff 行内评审回传 |
+| 设计 | 内置浏览器 Design Mode 点选元素喂给 agent + 拖拽图片 + 移动端模拟器 |
+| 测试 | 模拟器 / Computer Use 让 agent 自测 + 定时 flaky-test 自动化 sweep |
+| 信息收集 | Bots 接 Slack/Linear/GitHub/Gmail/Sentry/Notion/Webhook + 跨工作区 Search |
+| 决策 | 并行结果对比 + 人工介入队列 + 用量/账号数据辅助取舍 |
+
+### 1. 多 agent 协作编程（最强项）
+- **Worktree 隔离**：一条 prompt 分发给多个 agent，各自在独立 git worktree 工作，互不踩踏（官网："multiple agents can work side by side without interfering with each other"）。
+- **Coordinator / Worker 模式**：coordinator 拆任务 → 派给多个 worker（评审者只读、写作者带 worktree）→ 等 `worker_done` → **一个 owner 集成并测试**。官网示例：修 `ACME-412` 时把"税务规则"给 Codex worker、"EU 促销测试"给 Grok worker，coordinator 自己同步更新 changelog。
+- **Orca CLI 可编程派活**：`orca worktree create --name promo-tests --agent grok --prompt "..."`——agent 自己也能建 worktree、启 worker。
+- **Diff 行内评论**：在 AI diff 某行写评论直接回传 agent，形成"评审→改→提交"闭环。
+- **Split Anything**：agent / 终端 / 浏览器 / diff 任意分屏并排。
+- **跨仓库会话**：建一个含多个 repo 的顶层文件夹，在一个 chat 里让 agent 跨三个 repo 工作（官网工程师推荐用法）。
+- **边界**：worktree 只解决文件/分支互不干扰，**不解决服务端排队**——多 agent 仍共用后端，受 48GB 与 `PROXY_MAX_CONCURRENT` 约束。
+
+### 2. 设计
+- **Design Mode**：在内置 Chromium 中点任意 UI 元素，自动复制其 HTML / styles / selector 粘贴进 agent chat；可截图（官网示例 `pnpm e2e:shots` → `checkout.png`）。
+- **拖拽素材**：从资源管理器或 Finder 把文件/图片直接拖进 agent prompt。
+- **富预览**：图片 / PDF / Markdown 在工作区内直接打开，紧挨生成它的 agent。
+- **Excalidraw 插件**：在 Orca 编辑器里画 / 改架构图。
+- **语音输入**：快捷键按住说话，转写进 prompt / 终端。
+- **边界**：是"把设计意图精确喂给 agent + 即时看结果"的辅助，**不替代设计决策**。
+
+### 3. 测试
+- **移动端模拟器**：iOS Simulator / Android emulator 并排，让 agent 自己点、填、断言（`orca emulator tap / type / ax`）；官网示例 agent 在 iPhone 17 Pro 上测注册流程。
+- **Computer Use**：无 CLI/API 时 agent 看并驱动桌面应用与外部浏览器（`orca computer get-app-state` / `set-value`），如在 Safari 里试加拿大邮编。
+- **Automations（定时 sweep）**：排期"重跑 flaky e2e 并开 PR 修最严重那个"、夜间依赖升级、每周 triage——测试可无人值守。
+- **测试闭环**：worker 自报"27 tests pass / WebKit 38/38"，配合 diff 评审。
+- **边界**：模拟器 / Computer Use 是 UI 级验证，覆盖不了特定硬件/内网环境；自动化 sweep 开的 PR 仍需人 review。
+
+### 4. 信息收集
+- **Bots + 连接器**：bot 可从 **Slack / Linear / GitHub / Gmail / Google Calendar / Sentry / Vercel / Notion / Webhook** 接活，并通过 **MCP 反向写回**（建 issue、移状态、发 digest）。
+- **典型工作流**：agent 读"最近三个 PR"生成交接摘要；读 PR 写 release notes；从 Linear 新 bug 自动复现（WebKit）并归类；"Scout" bot 盯 `#eng` 频道、早 9 点发 bug digest。
+- **Orca Search / Jump Anywhere**：跨所有工作区与主机搜文件/标签页，一键跳转。
+- **边界**：Orca 本身**不做检索算法**——价值在"把外部系统事件/上下文路由给合适的 agent"，搜索与摘要由底层 agent 完成。
+
+### 5. 决策
+Orca 提供**决策界面与信息**，而非替人决策：
+- **并行结果对比**：同一 prompt 多 worktree 跑完并排看，选最佳方案合并。
+- **人工介入队列（Needs you）**：bot 卡住时手机/工作树一键接管——"when a bot needs you, its worktree is one tab away"，决断权留给人。
+- **Diff 行内评论**：评审意见直接回写，作为下一轮修改的决策输入。
+- **用量 / 账号数据**：显示 Claude/Codex/Grok 的 session/weekly 用量与重置时间、多账号热切换——为"用哪个订阅/账号"提供成本依据。
+- **Triage 类 bot**：自动分类分派（ENG-479 转支付组、ENG-470 标重复关闭）。
+- **边界**：最终判断（合并哪个、是否上线、预算分配）始终在人；coordinator agent 只执行与汇总。
+
+## 五、与本仓（llama.cpp 代理栈）的关系——值得关注点
 
 1. **同构问题**：Orca 解决的正是本仓 AGENTS.md 记录过的痛点——"OpenCode 主 agent + N subagent 共用后端时会话塌缩/串行"（DEF-334/339）。Orca 用 **worktree 隔离 + 每个 agent 独立终端**从**客户端侧**规避，本仓用 `session_identity.py` + 并发闸门从**代理侧**解决——两层互补，不冲突。
 2. **可接入本仓代理**：Orca 支持 OpenCode / Command Code / ZCode 等——这些客户端在本仓配置中已连 `http://127.0.0.1:4000`。因此 **Orca 可作为上层编排器，本仓代理继续作为唯一模型入口**（AGENTS.md 核心原则不变：客户端只连 :4000）。
 3. **Coordinator/Worker 模式 vs swe-eval 批跑**：本仓 swe-eval 的 `run_agent.py` 已实现多实例批跑（见 AGENTS.md §8.1 并发纪律），Orca 的 worker 模式是**桌面交互式**的同类思路；若要引入需评估与现有批跑体系的重叠。
 
-## 五、风险与边界
+## 六、风险与边界
 
 - **Orca 不提供模型/推理能力**：只编排你已有的 agent 订阅；模型质量/成本仍由客户端和本仓代理决定
 - **worktree 隔离不等于内存隔离**：多个 agent 并行打同一个本地后端，仍受 48GB 内存带宽与 `PROXY_MAX_CONCURRENT` 约束（Orca 不解决服务端排队）
 - **批跑期禁切引擎/禁动代理**（本仓红线）对 Orca 同样适用
 - 官网营销性描述多（"ship 100x"），实际收益需按任务类型验证；第三方反馈提到大仓库 worktree 创建时间与终端布局是当前局限
 
-## 六、下载与安装（macOS，2026-12-10 核对）
+## 七、下载与安装（macOS，2026-12-10 核对）
 
 最新 release：**v1.4.302**（GitHub API 确认资产存在）。
 
@@ -79,7 +132,7 @@ brew upgrade --cask stablyai/orca/orca
 
 **安装提示**：Orca 不自带模型，需先安装并登录至少一个受支持的 agent CLI（Claude Code / Codex / OpenCode / ZCode 等）；本仓 OpenCode 已配置连本地代理 `:4000`，在 Orca 中选 OpenCode 即可复用本仓模型服务。
 
-## 七、参考
+## 八、参考
 - 官网：https://orca.dev/
 - GitHub：https://github.com/stablyai/orca（中文 README：`docs/readme/README.zh-CN.md`）
 - 中文站：https://orca.org.cn/
