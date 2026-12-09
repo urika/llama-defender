@@ -214,7 +214,8 @@ docs/
 提供"如何度量"的标准和参考，面向数据分析师、优化工程师和外部集成方。
 
 | 文档 | 说明 |
-|------|------|
+|------|
+| `orca-ade-research-20261210.md` | 外部工具调研：Orca（开源 ADE）——并行 worktree 编排多 agent、Orca Bots（Slack/Linear/GitHub 派活）、Coordinator/Worker 模式；与本仓代理栈的互补关系 |------|
 | `papers/` | **参考论文 PDF**（arXiv 原文 4 篇）：Apple LoopCD（2610.02185，sushi `--loopcd-*` 的算法来源）、BaseRT、vllm-mlx、MLX benchmark；含 README 索引 |
 | `api-and-operations-guide.md` | **对外操作与 API 手册**：面向 `agent_go` / 运维人员的命令、结构化 API、配置文件、生命周期事件速查 |
 | `agent-client-credentials-20261020.md` | **本机 Agent 客户端凭证与 OpenCode 配置**：凭证映射表、`~/.zshenv` vs `~/.zshrc` 放置约定、`{env:VAR}` 用法与 GUI 启动陷阱、provider/MCP 清单（含 volcengine 下线）、Claude Code 权限文件脱敏与验收清单 |
