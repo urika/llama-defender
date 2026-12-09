@@ -59,7 +59,27 @@ Claude Code、Codex、Grok、Gemini、Cursor、GitHub Copilot、**OpenCode**、A
 - **批跑期禁切引擎/禁动代理**（本仓红线）对 Orca 同样适用
 - 官网营销性描述多（"ship 100x"），实际收益需按任务类型验证；第三方反馈提到大仓库 worktree 创建时间与终端布局是当前局限
 
-## 六、参考
+## 六、下载与安装（macOS，2026-12-10 核对）
+
+最新 release：**v1.4.302**（GitHub API 确认资产存在）。
+
+| 平台 | 直链 |
+|---|---|
+| **macOS Apple Silicon（M 系列，本机 M5 Pro 用此版）** | `https://github.com/stablyai/orca/releases/latest/download/orca-macos-arm64.dmg` |
+| macOS Intel | `https://github.com/stablyai/orca/releases/latest/download/orca-macos-x64.dmg` |
+| Windows | `orca-windows-setup.exe`（同 releases 页） |
+| Linux | `orca-linux.AppImage`（同 releases 页） |
+
+Homebrew 安装（注意用完整名称；单独的 `orca` 是无关的 Plotly cask）：
+```bash
+brew install --cask stablyai/orca/orca
+brew upgrade --cask stablyai/orca/orca
+```
+全部构建：https://github.com/stablyai/orca/releases/latest · 官网下载页：https://orca.dev/download
+
+**安装提示**：Orca 不自带模型，需先安装并登录至少一个受支持的 agent CLI（Claude Code / Codex / OpenCode / ZCode 等）；本仓 OpenCode 已配置连本地代理 `:4000`，在 Orca 中选 OpenCode 即可复用本仓模型服务。
+
+## 七、参考
 - 官网：https://orca.dev/
 - GitHub：https://github.com/stablyai/orca（中文 README：`docs/readme/README.zh-CN.md`）
 - 中文站：https://orca.org.cn/
