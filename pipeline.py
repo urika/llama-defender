@@ -4237,6 +4237,14 @@ class FormatConverter(PipelineStage):
                 log(f"  -> [quirk] max_tokens {openai_body['max_tokens']} -> {floor} "
                     f"(thinking-only model: reserve room for text after reasoning)")
                 openai_body["max_tokens"] = floor
+                # DEF-340：本地后端的代理截断阈值（body.max_tokens ×RATIO）随引擎上限
+                # 同步——理由同下方路由级下限。模型级下限先把引擎上限抬过路由下限时，
+                # 那一段不再触发，body 若仍停在客户端原值，放宽后的输出（思考吃掉大半
+                # 后的 tool_call）会被代理按「原值 ×RATIO」截掉。云端口径不变。
+                if getattr(ctx, '_route_target', 'local') != 'cloud' \
+                        and isinstance(body, dict) and isinstance(body.get("max_tokens"), int) \
+                        and body["max_tokens"] < floor:
+                    body["max_tokens"] = floor
         # 路由级下限（2026-10-21，如 claude-sonnet-4-6 → 1600）：thinking + tool_use
         # 共享同一预算，实测 <768 时思考吃光预算、tool_use 不出现。
         # 同步改 Anthropic body，否则输出截断阈值仍按客户端原值 ×2 计算，

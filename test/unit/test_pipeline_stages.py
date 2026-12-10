@@ -2773,6 +2773,63 @@ class TestMinMaxTokensFloor(unittest.TestCase):
         ctx = self._convert(1000, model="deepseek-v4-flash")
         self.assertEqual(ctx.openai_body["max_tokens"], 1000)
 
+    def test_cloud_floor_does_not_sync_body(self):
+        """云端口径不变：模型级下限只抬引擎上限，不动代理截断阈值（body.max_tokens）。"""
+        ctx = self._convert(1000)
+        self.assertEqual(ctx.openai_body["max_tokens"], 8192)
+        self.assertEqual(ctx.body["max_tokens"], 1000)
+
+    # ---- DEF-340：本地条目的模型级下限与代理截断阈值同步 ----
+
+    LOCAL_MODEL = "test/local-q4"
+    LOCAL_ENTRY = {"provider": "local", "request_quirks": {"min_max_tokens": 3000}}
+
+    def _convert_local(self, max_tokens, route_floor=0, entry=LOCAL_ENTRY):
+        """本地请求：entry＝现役本地模型的目录条目（None＝补条目之前）。"""
+        import model_registry
+        body = {"model": "claude-sonnet-4-6", "max_tokens": max_tokens}
+        ctx = PipelineContext(
+            messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            body=body, is_stream=False)
+        ctx._route_target = "local"
+        ctx._route_min_max_tokens = route_floor
+        real = model_registry.get_model
+        with patch.object(_ps, "MODEL_NAME", self.LOCAL_MODEL), \
+             patch.object(model_registry, "get_model", side_effect=lambda n: (
+                 dict(entry) if n == self.LOCAL_MODEL and entry is not None else real(n))):
+            return FormatConverter().process(ctx)
+
+    def test_local_floor_syncs_truncation_threshold(self):
+        """回归：模型级下限先于路由级触发时，body.max_tokens 仍须抬到下限。
+
+        停在客户端原值 ⇒ 代理硬上限从 2×下限 掉到 2×原值，放宽后的输出会被代理截掉。
+        """
+        ctx = self._convert_local(1024, route_floor=3000)
+        self.assertEqual(ctx.openai_body["max_tokens"], 3000)
+        self.assertEqual(ctx.body["max_tokens"], 3000)
+
+    def test_local_floor_without_route_floor_syncs_too(self):
+        ctx = self._convert_local(8)
+        self.assertEqual(ctx.openai_body["max_tokens"], 3000)
+        self.assertEqual(ctx.body["max_tokens"], 3000)
+
+    def test_local_large_max_tokens_untouched(self):
+        ctx = self._convert_local(32000)
+        self.assertEqual(ctx.openai_body["max_tokens"], 32000)
+        self.assertEqual(ctx.body["max_tokens"], 32000)
+
+    def test_local_without_entry_untouched(self):
+        """补条目之前的行为：无模型级下限 ⇒ 引擎上限与截断阈值都按客户端原值。"""
+        ctx = self._convert_local(1024, entry=None)
+        self.assertEqual(ctx.openai_body["max_tokens"], 1024)
+        self.assertEqual(ctx.body["max_tokens"], 1024)
+
+    def test_route_floor_alone_still_syncs(self):
+        """无模型级下限时路由级下限照旧同步（既有行为不变）。"""
+        ctx = self._convert_local(1024, route_floor=3000, entry=None)
+        self.assertEqual(ctx.openai_body["max_tokens"], 3000)
+        self.assertEqual(ctx.body["max_tokens"], 3000)
+
 
 class TestThinkingBudgetGuard(unittest.TestCase):
     """思考预算护栏（2026-10-29，社区标准：预算 + 强制 think-end）.

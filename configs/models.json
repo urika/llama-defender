@@ -358,6 +358,30 @@
       },
       "request_quirks": {}
     },
+    "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS": {
+      "provider": "local",
+      "tier": "standard",
+      "price": {
+        "input": 0,
+        "output": 0,
+        "currency": "CNY",
+        "note": "Splash 引擎直出的模型码(=conf MODEL_NAME,键名须逐字一致)。DEF-340(2026-12-10)补:此前无条目⇒目录 quirk/effort 档位对本地静默失效。none 已活体实证(引擎 effort none · thinking off);档位随 Splash 版本/模型变化,换模后跑 tools/effort_channel_probe.sh。条目不改缺省行为:本地 effort 基线策略缺省 engine_default,显式通道与 E2 本地开关缺省关"
+      },
+      "capabilities": {
+        "thinking": "supported",
+        "json": "loose",
+        "context_tokens": 262144,
+        "reasoning_effort_levels": [
+          "none",
+          "low",
+          "high",
+          "xhigh"
+        ]
+      },
+      "request_quirks": {
+        "min_max_tokens": 3000
+      }
+    },
     "ornith-9b": {
       "provider": "local-9b",
       "model_name": "ornith-ai/Ornith-1.5-9B-MLX-4bit",

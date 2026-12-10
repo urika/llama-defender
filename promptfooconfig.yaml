@@ -69,6 +69,8 @@ tests:
             f = open(path, 'r')
             return f.read()
         ```
+      # 开放式长生成：护栏上限与引擎上限 3000 token 相称（见 defaultTest 说明）
+      max_output_len: 12000
     assert:
       - type: contains-any
         value:
@@ -82,6 +84,8 @@ tests:
   - description: 'TC4-技术解释'
     vars:
       prompt: '请解释什么是前缀缓存（prefix caching）及其在 LLM 推理中的作用。'
+      # 同 TC3：思考+正文合计实测 2800–6800 字符
+      max_output_len: 12000
     assert:
       - type: contains-any
         value:
@@ -236,10 +240,16 @@ defaultTest:
     # 用例可用 vars.min_output_len 声明自己的下限——TC7 最短正确答案为
     # 2 字（"张三"），旧版全局 >=5 对最短正确回答误伤（L-64，出典=
     # swe-eval results/quality/promptfoo-tc7-len-floor-20260929.md）。
+    # 上限同样按用例可调：默认 4096；用例可用 vars.max_output_len 声明自己的
+    # 上限。开放式长生成用例（TC3/TC4）在 DEF-340（2026-12-10）后需要：本地
+    # 模型目录条目带 min_max_tokens=3000，影子环境（关路由、无路由级下限）的
+    # 引擎上限从请求的 1024 抬到 3000 token，而代理自 2026-10-21 起把 reasoning
+    # 作为 thinking 块并入 output——思考+正文合计实测 2800–6800 字符，旧上限误伤。
     - type: javascript
       value: |
         const floor = Number((context.vars && context.vars.min_output_len) || 5);
-        return output.length >= floor && output.length <= 4096;
+        const ceil = Number((context.vars && context.vars.max_output_len) || 4096);
+        return output.length >= floor && output.length <= ceil;
       weight: 0.05
     # 断言：不包含常见错误标记
     - type: not-contains
