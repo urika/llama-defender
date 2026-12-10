@@ -384,6 +384,30 @@ def _get_local_engines_status():
     return out
 
 
+def _reasoning_effort_status():
+    """本地 reasoning effort 生效面（DEF-340）。
+
+    三个旋钮的进程现值＋现役本地模型的目录档位：local_levels 为 None 即现役
+    MODEL_NAME 无目录条目或条目缺 reasoning_effort_levels——此时任何基线策略都
+    只能回落引擎缺省（header/固定档会 WARN 不生效）。
+    """
+    try:
+        _entry = model_registry.get_model(_ps.MODEL_NAME) or {}
+        _levels = ((_entry.get("capabilities") or {}).get("reasoning_effort_levels")) or None
+    except Exception:
+        _entry, _levels = {}, None
+    return {
+        "policy": getattr(_ps, "PROXY_LOCAL_REASONING_EFFORT", "engine_default")
+        or "engine_default",
+        "override_channel_enabled": bool(getattr(
+            _ps, "PROXY_REASONING_EFFORT_OVERRIDE_ENABLED", False)),
+        "e2_local_enabled": bool(getattr(_ps, "PROXY_FNF_ESCALATION_LOCAL_ENABLED", False)),
+        "local_model": _ps.MODEL_NAME,
+        "local_model_in_catalog": bool(_entry),
+        "local_levels": _levels,
+    }
+
+
 def _build_status_json():
     """Build the structured JSON status payload for agent_go."""
     backend_info = _get_process_info(
@@ -502,6 +526,9 @@ def _build_status_json():
             "replayable_drops_enabled": bool(getattr(
                 _ps, "PROXY_TRUNCATE_REPLAYABLE_DROP", False)),
         },
+        # DEF-340: 本地 reasoning effort 生效面（进程真值——沿 route_config 的
+        # 「读进程而非读 conf」先例；三个旋钮现值＋现役本地模型的目录档位）
+        "reasoning_effort": _reasoning_effort_status(),
     }
 
 

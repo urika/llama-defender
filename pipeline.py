@@ -285,6 +285,8 @@ class PipelineContext:
     _agent_model_tier: str = "sonnet"     # Agent-selected tier ("opus"/"sonnet"/"haiku")
     client_timeout_s: float = 0.0         # 客户端声明超时(X-Stainless-Timeout); 0=未知
     _route_local_model: str = ""          # 路由声明本地引擎(如 haiku→ornith-9b); 空=默认 35B
+    _effort_header_override: str = ""     # X-Proxy-Reasoning-Effort 头原始值（DEF-340）
+    _effort_source: str = ""              # 生效 effort 的来源（header|fixed|client|e2；空=未显式指定）
 
 
 # ============================================================================
@@ -603,6 +605,11 @@ class RequestParser(PipelineStage):
         # Extract X-Proxy-Route-To header override (pre-extracted by Handler.do_POST)
         route_override = body.get("_x_proxy_route_to", "")
         ctx._route_header_override = route_override if route_override in ("local", "cloud") else ""
+
+        # DEF-340: X-Proxy-Reasoning-Effort —— 按请求显式指定本地 reasoning effort
+        # （通道旗标 PROXY_REASONING_EFFORT_OVERRIDE_ENABLED 缺省关；取舍在
+        # FormatConverter 的 _local_effort_decision，这里只留存原始值）。
+        ctx._effort_header_override = str(body.get("_x_proxy_reasoning_effort") or "").strip()
 
         # R19: X-Proxy-Pin-Context —— pinned 锚点在 stage 14(fifo)跳过、
         # stage 17(OOM)不豁免（集成契约 §3.3 冻结版）。三约束落地:
@@ -1626,6 +1633,16 @@ def _catalog_model_prices(model):
 # Effort ladder used to map between the Anthropic five-level scale
 # (output_config.effort) and backend-specific reasoning_effort sets.
 _EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
+# DEF-340: 可显式指定的 effort 全集＝五档 + none（关思考）；"off" 为 Splash 别名，入口归一。
+_EFFORT_EXPLICIT = ("none",) + tuple(_EFFORT_ORDER)
+_EFFORT_ALIASES = {"off": "none"}
+
+
+def _effort_normalized(value):
+    """把客户端/配置给的 effort 归一到 _EFFORT_EXPLICIT（"off"→"none"）；非法 → ""。"""
+    v = str(value or "").strip().lower()
+    v = _EFFORT_ALIASES.get(v, v)
+    return v if v in _EFFORT_EXPLICIT else ""
 
 
 def _map_effort_to_levels(value, levels):
@@ -1636,8 +1653,11 @@ def _map_effort_to_levels(value, levels):
     `medium` depth gets `high` on a low/high/max backend, not `low`)
     and falling back to the highest accepted level below otherwise.
     """
-    if not levels or value not in _EFFORT_ORDER:
+    if not levels or value not in _EFFORT_EXPLICIT:
         return None
+    if value == "none":
+        # none＝关思考：仅当后端目录声明支持才发（glm「无 disabled」类后端保持不发）
+        return "none" if "none" in levels else None
     if value in levels:
         return value
     idx = _EFFORT_ORDER.index(value)
@@ -1667,6 +1687,68 @@ def _effective_effort(ctx, quirks):
     return str(d) if d else None
 
 
+def _client_thinking_disabled(ctx):
+    """请求体 thinking.type 是否为 disabled（Anthropic 协议；OpenAI 入口已归一）。"""
+    body = ctx.body if hasattr(ctx, "body") else {}
+    th = body.get("thinking") if isinstance(body, dict) else None
+    return isinstance(th, dict) and th.get("type") == "disabled"
+
+
+def _local_effort_decision(ctx, levels, quirks):
+    """本地后端的 reasoning effort 决策（DEF-340）。返回 (mapped, source)。
+
+    mapped＝将写入 openai_body.reasoning_effort 的值（None＝不发，引擎按自身
+    缺省）；source∈ header | fixed | client | ''。优先级：
+      路由级 thinking_disabled（haiku 档直答——FormatConverter 前段已发
+      thinking:disabled + effort none，任何策略都不覆盖）
+      > 显式 header（通道旗标开且取值合法）
+      > 固定档（PROXY_LOCAL_REASONING_EFFORT=none/low/…）
+      > client（策略=client：请求体 effort，thinking:disabled 视为 none）
+      > 引擎缺省。
+    levels 为空（本地模型无目录档位）⇒ 只能回落引擎缺省，WARN 不静默。
+    纯函数、确定性（仅日志）。
+    """
+    if getattr(ctx, "_route_thinking_disabled", False):
+        return None, ""
+    header_raw = str(getattr(ctx, "_effort_header_override", "") or "")
+    if header_raw and not getattr(_ps, "PROXY_REASONING_EFFORT_OVERRIDE_ENABLED", False):
+        log("  [warn] X-Proxy-Reasoning-Effort ignored: override channel disabled "
+            "(PROXY_REASONING_EFFORT_OVERRIDE_ENABLED)", level="WARN")
+        header_raw = ""
+    header = _effort_normalized(header_raw)
+    if header_raw and not header:
+        log(f"  [warn] Invalid X-Proxy-Reasoning-Effort value: {header_raw!r} — ignored", level="WARN")
+    policy_raw = str(getattr(_ps, "PROXY_LOCAL_REASONING_EFFORT", "engine_default")
+                     or "engine_default").strip().lower()
+    policy = _effort_normalized(policy_raw) or policy_raw
+    if policy not in ("engine_default", "client") and policy not in _EFFORT_EXPLICIT:
+        log(f"  [warn] Invalid PROXY_LOCAL_REASONING_EFFORT value: {policy_raw!r} "
+            f"— using engine_default", level="WARN")
+        policy = "engine_default"
+    want, source = "", ""
+    if header:
+        want, source = header, "header"
+    elif policy not in ("engine_default", "client"):
+        want, source = policy, "fixed"
+    elif policy == "client":
+        want = "none" if _client_thinking_disabled(ctx) \
+            else _effort_normalized(_effective_effort(ctx, quirks))
+        if want:
+            source = "client"
+    if not want:
+        return None, ""
+    if not levels:
+        log(f"  [warn] reasoning effort {want!r} ({source}) not applied: local model has no "
+            "reasoning_effort_levels in the model catalog", level="WARN")
+        return None, ""
+    mapped = _map_effort_to_levels(want, levels)
+    if not mapped:
+        log(f"  [warn] reasoning effort {want!r} ({source}) unsupported by local model levels "
+            f"{levels} — not sent", level="WARN")
+        return None, ""
+    return mapped, source
+
+
 def _fnfb_e2_effort(session_id, mapped, levels):
     """F4-b E2（饱和思考档位提升，fnf-f4-design §二；缺省关）。
 
@@ -1691,6 +1773,95 @@ def _fnfb_e2_effort(session_id, mapped, levels):
         idx = avail.index(mapped)
         return avail[idx + 1] if idx + 1 < len(avail) else None
     return avail[-1]
+
+
+def _decide_effort(ctx, is_local, levels, quirks):
+    """按目标后端决定 reasoning effort，返回 (mapped, source)。纯决策（仅日志）。
+
+    本地走 _local_effort_decision（DEF-340）；云端保持原样（客户端 effort 按云端
+    档位映射）。F4-b E2（饱和思考档位提升，fnf-f4-design §二）的前置门要求
+    「请求参数 diff 落日志」即下面的 log 行——离线重放验收以此断言。
+    E2 的本地侧约束（DEF-340）：另须 PROXY_FNF_ESCALATION_LOCAL_ENABLED（缺省关——
+    补目录档位的副作用不得解锁 E2）；显式钉档（header/固定档）与显式关思考
+    （路由级直答／客户端 thinking:disabled）不被升档；云端路径的判定逐字不变。
+    """
+    effort_src = ""
+    if is_local:
+        mapped, effort_src = _local_effort_decision(ctx, levels, quirks)
+    elif levels:
+        effort = _effective_effort(ctx, quirks)
+        mapped = _map_effort_to_levels(effort, levels) if effort else None
+    else:
+        mapped = None
+    if is_local:
+        e2_allowed = bool(levels) and effort_src not in ("header", "fixed") \
+            and not getattr(ctx, "_route_thinking_disabled", False) \
+            and not _client_thinking_disabled(ctx) \
+            and getattr(_ps, "PROXY_FNF_ESCALATION_LOCAL_ENABLED", False)
+    else:
+        e2_allowed = bool(levels)
+    if e2_allowed and getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False):
+        _e2 = _fnfb_e2_effort(getattr(ctx, "session_id", ""), mapped, levels)
+        if _e2 and _e2 != mapped:
+            log(f"  -> [fnf-escalation E2] reasoning_effort {mapped or '(backend default)'} -> {_e2} "
+                f"(session saturation >= {getattr(_ps, 'PROXY_FNF_E2_SESSION_THRESHOLD', 10)})")
+            mapped = _e2
+            if is_local:
+                effort_src = "e2"
+    return mapped, effort_src
+
+
+def _apply_effort(ctx, openai_body, is_local, levels, mapped, effort_src):
+    """把 effort 决策落到请求体并登记生效证据。
+
+    每次调用先重置来源标记（重试/改派会二次经过，避免沿用上一轮）。"""
+    ctx._effort_source = ""
+    if mapped:
+        openai_body["reasoning_effort"] = mapped
+        if mapped == "none":
+            # none＝关思考：Splash 认 reasoning_effort:"none"；thinking:disabled 一并发
+            # 以覆盖 deepseek 类后端（同 _route_thinking_disabled 的两字段口径）
+            openai_body["thinking"] = {"type": "disabled"}
+    if is_local and effort_src:
+        # 生效证据：日志行 + 响应头 X-Proxy-Effort-Applied（_set_route_headers 发）
+        ctx._effort_source = effort_src
+        log(f"  -> [effort] source={effort_src} -> reasoning_effort={mapped} (levels={levels})")
+
+
+def _reformat_effort_for_reroute(ctx, openai_body, entry, is_local):
+    """改派（云端↔本地回落）后，按新目标重定 thinking / reasoning_effort。
+
+    FormatConverter 只在请求进入时按**当时的目标**定这两字段；BackendDispatcher
+    改派时只换 model——云端决定的 effort（客户端 high／被 E2 升过档的值）会原样
+    落到本地引擎，反向则本地固定档（如 none）会发给档位不含 none 的云端模型
+    （DEF-340：本地面不得被回落路径绕过）。回到透传基线后按新目标重跑同一套
+    规则（与 FormatConverter §3/§4 及 effort 段同序）。纯函数（仅日志）。
+    """
+    quirks = (entry or {}).get("request_quirks", {})
+    levels = ((entry or {}).get("capabilities") or {}).get("reasoning_effort_levels")
+    body = ctx.body if isinstance(getattr(ctx, "body", None), dict) else {}
+    # ① 回到透传基线（FormatConverter §3）
+    openai_body.pop("reasoning_effort", None)
+    if "thinking" in body:
+        openai_body["thinking"] = body["thinking"]
+    else:
+        openai_body.pop("thinking", None)
+    if not is_local:
+        # 本地专属字段（思考预算护栏 G1）：正常云端路径从不带，回落也不带
+        openai_body.pop("reasoning_budget_tokens", None)
+    # ② 新目标的 thinking 前置规则（FormatConverter §4 同序）
+    if quirks.get("force_thinking_disabled"):
+        openai_body["thinking"] = {"type": "disabled"}
+    elif getattr(ctx, '_route_thinking_disabled', False):
+        openai_body["thinking"] = {"type": "disabled"}
+        openai_body["reasoning_effort"] = "none"
+    elif entry is None and not is_local and _ps.IS_CLOUD \
+            and "flash" in str(openai_body.get("model", "")).lower():
+        openai_body["thinking"] = {"type": "disabled"}
+    # ③ effort 决策（与 FormatConverter 同一函数）
+    _apply_effort(ctx, openai_body, is_local, levels,
+                  *_decide_effort(ctx, is_local, levels, quirks))
+
 
 class RouteNotification(PipelineStage):
     """Stage 2.6: Inject route-switch notification when target changes.
@@ -4101,19 +4272,14 @@ class FormatConverter(PipelineStage):
         # reasoning_effort_default quirk) onto the backend's accepted levels.
         # Backends without reasoning_effort_levels (deepseek) get nothing.
         levels = ((sel_entry or {}).get("capabilities") or {}).get("reasoning_effort_levels")
-        if levels:
-            effort = _effective_effort(ctx, quirks)
-            mapped = _map_effort_to_levels(effort, levels) if effort else None
-            # F4-b E2（饱和思考档位提升，fnf-f4-design §二；缺省关）。
-            # 前置门要求的「请求参数 diff 落日志」即下面的 log 行——离线重放验收以此断言。
-            if getattr(_ps, "PROXY_FNF_ESCALATION_ENABLED", False):
-                _e2 = _fnfb_e2_effort(getattr(ctx, "session_id", ""), mapped, levels)
-                if _e2 and _e2 != mapped:
-                    log(f"  -> [fnf-escalation E2] reasoning_effort {mapped or '(backend default)'} -> {_e2} "
-                        f"(session saturation >= {getattr(_ps, 'PROXY_FNF_E2_SESSION_THRESHOLD', 10)})")
-                    mapped = _e2
-            if mapped:
-                openai_body["reasoning_effort"] = mapped
+        _is_local = getattr(ctx, '_route_target', 'local') != 'cloud'
+        # DEF-340：本地后端不直接透传客户端 effort——claude CLI 每轮带
+        # output_config.effort，本地模型补目录档位前透传一直静默失效；补了档位
+        # 若直接放行，生产会从引擎缺省 low 翻到 high。基线由
+        # PROXY_LOCAL_REASONING_EFFORT 决定，显式 header 优先（_decide_effort）。
+        # 改派（云端↔本地回落）由 _reformat_effort_for_reroute 按新目标重跑同一套。
+        _apply_effort(ctx, openai_body, _is_local, levels,
+                      *_decide_effort(ctx, _is_local, levels, quirks))
 
         # 5. Tool filtering
         raw_tools = body.get("tools")
@@ -4424,6 +4590,11 @@ class BackendDispatcher(PipelineStage):
             "X-Proxy-Route-Reason": reason,
             "X-Proxy-Route-Cost": "%.6f" % cost,
         }
+        # DEF-340: 本地显式生效的 reasoning effort 的请求级证据（仅生效时带该头——
+        # 臂是否真生效的机器证据；引擎缺省/云端透传不带，响应头面零变化）
+        if getattr(ctx, "_effort_source", ""):
+            self._handler._route_response_headers["X-Proxy-Effort-Applied"] = str(
+                (ctx.openai_body or {}).get("reasoning_effort") or "")
         # R13: 诊断记录与 R8 头同源(fallback 重写 route 时保持一致)
         if _ps.PROXY_DIAG_ENABLED:
             try:
@@ -4552,6 +4723,9 @@ class BackendDispatcher(PipelineStage):
             # switch to local MODEL_NAME so the local backend recognises it.
             if hasattr(ctx, 'openai_body') and isinstance(ctx.openai_body, dict):
                 ctx.openai_body["model"] = _ps.MODEL_NAME
+                # DEF-340：effort/thinking 按本地目标重定（云端值不得落到本地引擎）
+                _reformat_effort_for_reroute(ctx, ctx.openai_body,
+                                             model_registry.get_model(_ps.MODEL_NAME), True)
 
         # R8 route-attribution response headers (X-Proxy-Route-* contract names)
         self._set_route_headers(ctx)
@@ -4733,6 +4907,10 @@ class BackendDispatcher(PipelineStage):
             # FormatConverter; re-point to local MODEL_NAME for the retry.
             if hasattr(ctx, 'openai_body') and isinstance(ctx.openai_body, dict):
                 ctx.openai_body["model"] = _ps.MODEL_NAME
+                # DEF-340：effort/thinking 按本地目标重定，并刷新生效证据头
+                _reformat_effort_for_reroute(ctx, ctx.openai_body,
+                                             model_registry.get_model(_ps.MODEL_NAME), True)
+                self._set_route_headers(ctx)
             try:
                 _lb, _lk, _ll = self._resolve_local_target(ctx)
                 with self._gate(_ll):
@@ -4834,6 +5012,9 @@ class BackendDispatcher(PipelineStage):
                         f"{', anthropic protocol' if _fb.get('protocol') == 'anthropic' else ''})")
                     if hasattr(ctx, 'openai_body') and isinstance(ctx.openai_body, dict):
                         ctx.openai_body["model"] = _fb.get("api_model") or _fb["model"]
+                        # DEF-340：本地定的 effort/固定档不得发给云端模型，按该候选重定
+                        _reformat_effort_for_reroute(ctx, ctx.openai_body,
+                                                     model_registry.get_model(_fb["model"]), False)
                     self._set_route_headers(ctx)
                     try:
                         if _fb.get("protocol") == "anthropic":
@@ -4955,6 +5136,11 @@ class BackendDispatcher(PipelineStage):
             body["thinking"] = {"type": "disabled"}
             body["reasoning_effort"] = "none"
             body["reasoning_budget_tokens"] = 0
+            # 降级重试实际以 none 运行——已登记的生效证据头同步（DEF-340；头面不变：
+            # 本来不带该头的请求仍不带）
+            _hdrs = getattr(self._handler, "_route_response_headers", None) or {}
+            if "X-Proxy-Effort-Applied" in _hdrs:
+                _hdrs["X-Proxy-Effort-Applied"] = "none"
             ctx._thinking_guard_retries = int(
                 getattr(ctx, "_thinking_guard_retries", 0) or 0) + 1
             log("  -> [thinking-guard] empty content with reasoning "

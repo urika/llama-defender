@@ -750,6 +750,16 @@ PROXY_FNF_E3_SESSION_THRESHOLD = int(os.environ.get(
     "PROXY_FNF_E3_SESSION_THRESHOLD", get_default("PROXY_FNF_E3_SESSION_THRESHOLD")))
 PROXY_LOOP_BASH_PATH_KEYS_ENABLED = os.environ.get(
     "PROXY_LOOP_BASH_PATH_KEYS_ENABLED", get_default("PROXY_LOOP_BASH_PATH_KEYS_ENABLED")).lower() in ("1", "true", "yes")
+# DEF-340（2026-12-10）：本地 reasoning effort 面——基线策略 / 显式 header 通道 /
+# E2 本地开关。三个缺省合起来＝补目录档位前的行为（代理不发 effort、E2 本地不可达、
+# header 被忽略）；本地模型补目录档位必须与这三个旋钮同窗，否则 CLI 每轮带的
+# output_config.effort 会被直接透传（生产从引擎缺省 low 翻到 high）。
+PROXY_LOCAL_REASONING_EFFORT = os.environ.get(
+    "PROXY_LOCAL_REASONING_EFFORT", get_default("PROXY_LOCAL_REASONING_EFFORT")).strip().lower() or "engine_default"
+PROXY_REASONING_EFFORT_OVERRIDE_ENABLED = os.environ.get(
+    "PROXY_REASONING_EFFORT_OVERRIDE_ENABLED", get_default("PROXY_REASONING_EFFORT_OVERRIDE_ENABLED")).lower() in ("1", "true", "yes")
+PROXY_FNF_ESCALATION_LOCAL_ENABLED = os.environ.get(
+    "PROXY_FNF_ESCALATION_LOCAL_ENABLED", get_default("PROXY_FNF_ESCALATION_LOCAL_ENABLED")).lower() in ("1", "true", "yes")
 # F3' 会话级升级记忆（2026-10-26 方案 v0.1 §2；缺省关=零行为变化）
 PROXY_LOOP_ESCALATION_MEMORY_ENABLED = os.environ.get(
     "PROXY_LOOP_ESCALATION_MEMORY_ENABLED", get_default("PROXY_LOOP_ESCALATION_MEMORY_ENABLED")).lower() in ("1", "true", "yes")
@@ -1570,6 +1580,10 @@ _RELOAD_SPEC = [
     ("PROXY_LOOP_BASH_PATH_KEYS_ENABLED", "PROXY_LOOP_BASH_PATH_KEYS_ENABLED", "bool", "false", "false"),
     ("PROXY_LOOP_ESCALATION_MEMORY_ENABLED", "PROXY_LOOP_ESCALATION_MEMORY_ENABLED", "bool", "false", "false"),
     ("PROXY_LOOP_STICKY_TURNS", "PROXY_LOOP_STICKY_TURNS", "int", "3", "3"),
+    # DEF-340（2026-12-10）：本地 reasoning effort 面（缺省＝补目录档位前的行为）
+    ("PROXY_LOCAL_REASONING_EFFORT", "PROXY_LOCAL_REASONING_EFFORT", "str", "engine_default", "engine_default"),
+    ("PROXY_REASONING_EFFORT_OVERRIDE_ENABLED", "PROXY_REASONING_EFFORT_OVERRIDE_ENABLED", "bool", "false", "false"),
+    ("PROXY_FNF_ESCALATION_LOCAL_ENABLED", "PROXY_FNF_ESCALATION_LOCAL_ENABLED", "bool", "false", "false"),
     # K1 状态摘要 pin(2026-10-10, 分层契约 context-layered-contract §3/§5; SIGHUP 可热开)
     ("PROXY_TEST_STATE_ENABLED", "PROXY_TEST_STATE_ENABLED", "bool", "false", "false"),
     # S1 脚手架路由(2026-10-10, multi-agent-architecture §五建议1; SIGHUP 可热开)
@@ -1920,6 +1934,10 @@ __all__ = [
     "PROXY_LOOP_BASH_PATH_KEYS_ENABLED",
     "PROXY_LOOP_ESCALATION_MEMORY_ENABLED",
     "PROXY_LOOP_STICKY_TURNS",
+    # DEF-340：本地 reasoning effort 面
+    "PROXY_LOCAL_REASONING_EFFORT",
+    "PROXY_REASONING_EFFORT_OVERRIDE_ENABLED",
+    "PROXY_FNF_ESCALATION_LOCAL_ENABLED",
     "PROXY_CTX_VIEW_STABLE_ENABLED",
     "PROXY_AUX_ISOLATION_STRICT",
     "PROXY_CLOUD_CM_ENABLED",

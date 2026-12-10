@@ -185,6 +185,22 @@
 
 **为什么需要**：思考与答案默认共享同一个 `max_tokens` 池——思考烧穿即正文空（本地实测：知识门 62 条里 6 条「content 空」假象；Flint IQ3 在自指逻辑题上思考 9211 字仍不收敛，答案 0 字）。社区标准解法有三层：引擎级硬预算（llama.cpp `--reasoning-budget` / vLLM `thinking_token_budget`，都是**预算耗尽强制注入 think-end**）、软预算收尾提示（llama.cpp `--reasoning-budget-message`）、effort 档位映射（OpenAI `reasoning_effort` → 预算，vLLM #55382 / Inspect 自动桥接）。本代理层取**引擎无关**的一层：本地注入 `reasoning_budget_tokens`（引擎原生强制终止）+ 空正文降级重试（覆盖不支持该字段的后端，如 Kapitsa/rapid-mlx）。
 
+### 11.12 本地 reasoning effort 面（DEF-340，2026-12-10，全部 reloadable；缺省＝本地模型补目录档位前的行为）
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `PROXY_LOCAL_REASONING_EFFORT` | `engine_default` | 本地后端 effort **基线策略**：`engine_default`＝代理不发 `reasoning_effort`、引擎按自身缺省（`--default-reasoning-effort`）；`client`＝尊重客户端请求体 effort（按目录 `reasoning_effort_levels` 映射，`thinking:disabled` 视为 `none`）；或固定档 `none`/`low`/`medium`/`high`/`xhigh`/`max`（全部本地请求钉该档，**SIGHUP 即切、免重启引擎**）；`off` 为 `none` 别名 |
+| `PROXY_REASONING_EFFORT_OVERRIDE_ENABLED` | false | **显式 header 通道**：`X-Proxy-Reasoning-Effort: none\|low\|medium\|high\|xhigh\|max`（`off`＝`none` 别名；取值大小写不敏感），仅作用本地后端，优先于基线策略与客户端请求体；生效值落日志 `[effort] source=…` 与响应头 `X-Proxy-Effort-Applied`（臂是否真生效的机器证据）。关＝头被忽略并 WARN |
+| `PROXY_FNF_ESCALATION_LOCAL_ENABLED` | false | F4-b E2（饱和升档）是否作用本地后端。E2 位于目录 `levels` 判定之内——补档位后才可达，须单独开关、单独验收，不得作为补档位的副作用上线 |
+
+**优先级（本地）**：路由级 `thinking_disabled`（haiku 档直答）> 显式 header > 固定档 > `client` > 引擎缺省。显式钉档（header／固定档）与显式关思考（路由级直答／客户端 `thinking:disabled`）不被 E2 升档；云端路径不受这三个旋钮影响。
+
+**回落改派不绕过本面**（DEF-340 ⑤）：BackendDispatcher 在云端↔本地改派时按**新目标**重定 `thinking`/`reasoning_effort`（`_reformat_effort_for_reroute`，与 FormatConverter 同一套规则）。云端→本地：云端写的 effort（客户端 high、E2 升档值）先剥离再按本地策略重定；本地→云端：本地固定档不外发，按该云端候选的档位重映射，并剥掉本地专属的 `reasoning_budget_tokens`。现役 conf 两条回落路径均启用（39h 内云端→本地 26 次、本地→云端 0 次）。缺省策略下的可见差异仅为回落请求不再携带云端值（观测到的 14 次均为 `low`＝引擎缺省，生效档位不变）。注意：重定只覆盖 thinking/effort 字段——回落请求的 `max_tokens` 下限、思考预算护栏 G1 仍沿用进入时目标的值（既有行为，未改）。
+
+**为什么缺省是不透传**：claude CLI 每轮请求都带 `output_config.effort`（Qwen4 批实测为 `high`）；本地模型此前不在 `configs/models.json` ⇒ `reasoning_effort_levels` 为空 ⇒ 透传整段跳过、引擎按缺省 low 跑。**只给目录补档位而不带本面＝生产每轮从 low 翻到 high**（`high→high`、`max→xhigh`），且 E2 同时在本地被解锁。
+
+**配套**：`./manage.sh models-validate` 守卫（现役 conf 的 `MODEL_NAME` 无目录条目即非零退出）；`GET /api/status` 的 `reasoning_effort` 段（三旋钮进程现值＋`local_levels`，为 `null` 即目录档位缺失）；活体验收 `tools/effort_channel_probe.sh`（隔离影子代理＋临时目录打真引擎，通道开／关／固定档三模式，`--e2e` 改跑标准 e2e 层）。
+
 > 完整参数列表及详细文档见 [`proxy_config.py`](proxy_config.py) 的 `CONFIG_REGISTRY`。
 
 ---

@@ -161,7 +161,7 @@ Client POST /v1/messages（Anthropic）或 POST /v1/chat/completions（OpenAI，
 
 | 方法 | 路径 | 用途 |
 |------|------|------|
-| GET | `/api/status` | 结构化健康与就绪状态：`proxy`、`backend`、`active_profile`、`state`、`ready`、`route_config`（R11 路由配置摘要） |
+| GET | `/api/status` | 结构化健康与就绪状态：`proxy`、`backend`、`active_profile`、`state`、`ready`、`route_config`（R11 路由配置摘要）、`reasoning_effort`（DEF-340 本地 effort 面三旋钮进程现值＋现役本地模型目录档位） |
 | GET | `/api/route/policies` | 脱敏路由策略 + 模型目录（R9）：providers（key 只回 `key_set` 布尔）、models、preferences、defaults、`catalog_hash`（agent_go 漂移检测） |
 | GET | `/api/watchdog` | watchdog 状态：`enabled`、`running`、`pid`、`restart_count_1h`、`last_failure_reason` |
 | GET | `/api/queue` | 请求优先级队列状态（Phase 1 默认关闭）：`enabled`、`workers`、`waiting`、`by_bucket`、`oldest_wait_ms` |

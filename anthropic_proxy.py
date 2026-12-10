@@ -1041,6 +1041,9 @@ class Handler(BaseHTTPRequestHandler):
                 # R19: X-Proxy-Pin-Context —— pinned 锚点列表(stage 14 跳过,
                 # stage 17 不豁免; 预算/降级语义见集成契约 §3.3 冻结版)
                 parsed["_x_proxy_pin_context"] = self.headers.get("X-Proxy-Pin-Context", "")
+                # DEF-340: X-Proxy-Reasoning-Effort —— 按请求显式指定本地 reasoning
+                # effort（通道旗标 PROXY_REASONING_EFFORT_OVERRIDE_ENABLED 缺省关）
+                parsed["_x_proxy_reasoning_effort"] = self.headers.get("X-Proxy-Reasoning-Effort", "")
             except json.JSONDecodeError:
                 log(f"  Body (invalid JSON): {body[:500]}", level="WARN")
                 self._respond_json(

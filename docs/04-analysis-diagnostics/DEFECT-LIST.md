@@ -5,6 +5,7 @@
 > **2026-11-10 追加**: DEF-332（Splash 28G 内存账本自节流 ⇒ 长上下文批 denied 计数爆炸，P2，登记待排期）
 > **2026-11-21 追加**: DEF-333（`CONFIG_AUTOSTART_AUX=""` 因 `:-` 语义失效、置空无法关闭辅助引擎自启，P2，已修复）
 > **2026-12-05 追加**: DEF-334（OpenCode 会话头未识别 ⇒ 主 agent 与子代理塌缩成同一会话 key，**P0**，已修复）/ DEF-335（dedup 无 session 维度 ⇒ 跨会话同 body 互杀 429，P1，已修复）/ DEF-336（`_adjust_concurrency` 重建错对象 ⇒ 动态并发对真实闸门不生效，P1，已修复）/ DEF-337（指标缺闸门等待分量 ⇒ TTFT 系统性低报，P2，已修复）/ DEF-338（RESCUE 把「思考耗尽截断」误判为空转 ⇒ 无谓整请求重派，P2，已修复）/ DEF-339（`KAPITSA_SLOTS=2` 与 `PROXY_MAX_CONCURRENT=1` 配对错位，P1，已修复）
+> **2026-12-10 追加**: DEF-340（现役本地模型无目录条目 ⇒ effort 透传与模型级 max_tokens 下限静默失效、F4-b E2 本地不可达，P1，代码已修复待部署窗）
 > **数据来源**: 
 > - `logs/anthropic_proxy.log` (66 MB, 178K+ 条目)
 > - `logs/llama-server.log` (8.4 MB, rapid-mlx 后端日志)
@@ -731,6 +732,17 @@
 | **现象** | `configs/kapitsa-qwen36-35b-4bit.conf` 明写 `KAPITSA_SLOTS=2`（注释：「与代理 `PROXY_MAX_CONCURRENT=2` 配套」），但运行值是 `PROXY_MAX_CONCURRENT=1` ⇒ 后端第二个 slot 永远闲置；实测直连后端 2 并发 wall=1.03s、parallelism=1.95（后端完全能并行），过代理则 req1 的 TTFT ≈ req0 的 total（严格串行）。 |
 | **修复（2026-12-05）** | conf 增设 `export PROXY_MAX_CONCURRENT=2`（与 `KAPITSA_SLOTS=2` 对齐）。同时增设 `export PROXY_DYNAMIC_CONCURRENT_MAX=2` —— 动态调节器不得把代理闸门抬到后端 slot 数之上：超出部分不会获得更多并行度，排队只是从代理层挪进后端（吞吐不变、排队耗时对代理不可见、`queue_wait_ms` 失真），且突破 AGENTS.md §8.1 的 48GB 红线。 |
 | **验收（2026-12-05）** | 代理重启日志 `Concurrency: 2`；metrics `dynamic_concurrent={"enabled":true,"current":2,"min":1,"max":2}`；实测过代理 2 并发 parallel=1.80–1.90（此前 req1 必须等 req0 跑完）。 |
+
+### DEF-340: 现役本地模型无目录条目 ⇒ effort 透传与模型级 max_tokens 下限静默失效、F4-b E2 本地不可达（P1） — ✅ 代码已修复（2026-12-10，待部署窗）
+
+| 项 | 内容 |
+|----|------|
+| **现象** | ①claude CLI 每轮请求带 `output_config.effort: high`（完整请求快照 43 条实证），引擎日志却恒为 `effort absent → low`——代理把客户端 effort 丢了；②`SWE_CLI_MAX_THINKING_TOKENS=0` 在本地 Splash 路径无效，批内 `none` 臂做不了；③F4-b E2（`PROXY_FNF_ESCALATION_ENABLED=true`）在本地从未生效——三份代理日志 138 次升档的转发目标全部是云端 escalate 咨询（glm-5.3-flash-cn）；④swe-eval 探针的 `max_tokens: 8` 只靠 sonnet 路由的 `min_max_tokens: 3000` 兜底，换别名即失守。⑤**回落改派绕过本地面**（落地自审发现）：BackendDispatcher 云端→本地回落只换 `model`，FormatConverter 按云端写的 `reasoning_effort`（客户端 high／被 E2 升过档的值）原样落到本地引擎——主日志 39h 内 26 次回落、14 次带值（恰全为 `low`＝引擎缺省，故未成事故）；反向（本地→云端，39h 内 0 次）则本地固定档 `none` 会发给档位不含 `none` 的云端模型（现役目录所有带档位的云端条目均无 `none`）⇒ 应急回落被拒收。全程无任何报错。 |
+| **根因** | `MODEL_NAME`（`unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS`）不在 `configs/models.json` ⇒ `model_registry.get_model()` 返回 None ⇒ FormatConverter 的 `quirks={}`、`levels=None`：目录 quirk 与 effort 透传（`if levels:`）整段跳过，E2 也在该判定内故不可达。另两处放大：`_EFFORT_ORDER` 无 `none`；代理走 Splash 的 OpenAI chat 路由，Anthropic `thinking:disabled` 对象在该路由不被读取（「Splash 无视 thinking:disabled」是协议伪象）。 |
+| **陷阱** | 只给目录补档位＝生产每轮从 low 翻到 high（CLI 实发 high；`max→xhigh`），且 E2 同时在本地被解锁——修复必须是「档位来源＋优先级旋钮」同窗。用管道真实映射函数隔离执行已证（`test/unit/test_pipeline_stages.py::TestLocalReasoningEffortPolicy`）。 |
+| **修复（2026-12-10）** | ①本地 effort 面三旋钮（全 reloadable，缺省＝修复前行为）：`PROXY_LOCAL_REASONING_EFFORT`（`engine_default`／`client`／固定档）、`PROXY_REASONING_EFFORT_OVERRIDE_ENABLED`（显式 header `X-Proxy-Reasoning-Effort`，生效值落日志 `[effort]` 与响应头 `X-Proxy-Effort-Applied`）、`PROXY_FNF_ESCALATION_LOCAL_ENABLED`；②`none` 映射为 `reasoning_effort: "none"`＋`thinking:disabled`，`client` 策略下 `thinking:disabled` 视为 `none`；③`./manage.sh models-validate` 守卫：现役 conf 的 `MODEL_NAME` 无目录条目即非零退出；④`/api/status` 增 `reasoning_effort` 段（进程真值）；⑤**改派重定**：effort 决策抽成纯函数 `_decide_effort`／`_apply_effort`，新增 `_reformat_effort_for_reroute`（回到透传基线 → 新目标的 thinking 前置规则 → 同一个决策），接入三个改派点（无可用云端候选回落／云端链路耗尽回落／本地故障回落云端），云端→本地剥离云端值后按本地策略重定，本地→云端按该云端候选的档位重映射并剥掉本地专属的 `reasoning_budget_tokens`；⑥思考护栏 G2 降级重试（以 `none` 重发）同步已登记的 `X-Proxy-Effort-Applied`（头面不变：本来不带仍不带）；⑦E2 不升档显式关思考（客户端 `thinking:disabled`），与路由级直答同口径。单测 57 例（策略面 27／重定纯函数 18／派发级改派 11／护栏头 1）；活体验收探针 `tools/effort_channel_probe.sh`。 |
+| **验收（2026-12-10，影子代理＋临时目录打真引擎）** | 四模式全过：通道开（`none` ⇒ 引擎 `effort none · thinking off`、0 字符思考；`low`／`high` ⇒ 引擎实收对应档；`bogus` ⇒ 忽略）、通道关（头全被忽略）、固定档 `low` 与 `none`（A/E 实收该档，头仍优先）；缺省策略下带 `effort=high` 的请求引擎实收 `absent → low`（陷阱被挡）；模型级 `min_max_tokens` 兜底生效。改派用例走真实派发代码、断言实际发出的请求体，并做过变异检查（重定置空 ⇒ 29/29 红，无空转用例；去掉护栏头同步 ⇒ 对应用例红）。门禁：unit 2323／签名 211／快照／追踪／集成 16 层／ctx-case 17／shell 变量 lint／影子 promptfoo 9/9／标准 e2e 打影子代理 19/19 全绿（生产代理旧代码上的 e2e 为模型行为偶发 16–18/19，与本修复无关）。**缺省策略下的唯一可见差异**：云端→本地回落请求不再携带云端写的 effort（观测到的 14 次均为 `low`，生效档位不变）。 |
+| **待办（部署序，不可颠倒）** | ①代理重启载入新代码（缺省旋钮＝行为零变化）；②**其后**才给 `configs/models.json` 补现役模型条目（`reasoning_effort_levels: [none, low, high, xhigh]`＋`min_max_tokens: 3000`）并 reload——目录只在启动/SIGHUP 重载，新代码上线前改它会让现役进程立刻透传 high；③复跑 `models-validate` 与活体探针；④conf L49–53 过时注释订正；⑤联合协调文档知会（capability-flags 册条、D3 接口登记——新增请求头 `X-Proxy-Reasoning-Effort`、响应头 `X-Proxy-Effort-Applied`、`/api/status.reasoning_effort`——与改派重定范围提请）。 |
 
 ---
 

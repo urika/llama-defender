@@ -188,7 +188,9 @@
       "_emergency_fallback",
       "_agent_model_tier",
       "client_timeout_s",
-      "_route_local_model"
+      "_route_local_model",
+      "_effort_header_override",
+      "_effort_source"
     ],
     "defaults": {
       "request_id": "",
@@ -239,7 +241,9 @@
       "_emergency_fallback": false,
       "_agent_model_tier": "sonnet",
       "client_timeout_s": 0.0,
-      "_route_local_model": ""
+      "_route_local_model": "",
+      "_effort_header_override": "",
+      "_effort_source": ""
     }
   },
   "PrefetchStage": {

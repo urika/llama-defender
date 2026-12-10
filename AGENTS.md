@@ -104,7 +104,7 @@ Cloud:  Client (Anthropic SDK) → anthropic_proxy.py:4000 → DeepSeek / OpenAI
 ./manage.sh route-force-cloud <session_id>   # 强制会话走云端
 ./manage.sh monitor [N]        # Metal 内存实时监控（每 N 秒刷新，默认 5）
 ./manage.sh models             # 模型目录总览（providers/models/routes、key 就绪状态、hash）
-./manage.sh models-validate    # 校验 configs/models.json（坏文件非零退出）
+./manage.sh models-validate [conf] # 校验 configs/models.json＋现役 MODEL_NAME 目录覆盖守卫（DEF-340，缺条目非零退出）
 ./manage.sh config-lint [file] # 校验配置文件与 CONFIG_REGISTRY 一致性（默认 active.conf）
 ./manage.sh autotune help      # BVR 自调优闭环 CLI（generate/list/apply/rollback/status，设计文档 bvr-autotune-loop-design-20260916）
 ./manage.sh fix-template <dir> # 修复 Qwen chat_template
@@ -188,6 +188,16 @@ LLAMA_BASE_URL=http://127.0.0.1:8081/v1 PORT=4000 python3 anthropic_proxy.py
 - 否则 → `local`（含 rapid-mlx / dflash-mlx / llama-server，均走 `http://127.0.0.1:8081/v1`）
 
 `MODEL_NAME` 也会自动设置（local 默认 `mlx-community/Qwen3.6-35B-A3B-4bit`，cloud 默认 `deepseek-v4-pro`；`deepseek-chat.conf` 显式设为 `deepseek-v4-flash`）。这些默认值由 `backend_strategy.py` 的 `LocalStrategy` / `CloudStrategy` 提供。
+
+> **本地模型必须有目录条目（DEF-340，2026-12-10）**：conf 的 `MODEL_NAME` 若不在 `configs/models.json`，
+> 目录 `request_quirks`（含模型级 `min_max_tokens`）与 `reasoning_effort_levels` 对本地路径**整体静默失效**，
+> F4-b E2 也不可达，全程不报错。claude CLI 每轮带 `output_config.effort`——**只补目录档位＝生产从引擎缺省
+> low 翻到 high**，所以补档位必须与本地 effort 面三旋钮
+> （`PROXY_LOCAL_REASONING_EFFORT` / `PROXY_REASONING_EFFORT_OVERRIDE_ENABLED` /
+> `PROXY_FNF_ESCALATION_LOCAL_ENABLED`，缺省＝补档位前行为）同窗，且顺序固定：
+> **先重启代理载入新代码，再改目录并 reload**（目录只在启动/SIGHUP 重载）。换模后跑
+> `./manage.sh models-validate`（缺条目即红）与 `tools/effort_channel_probe.sh`（活体验收）。
+> 参数见[配置参数指南](docs/06-reference-metrics/config-parameters-guide-20261017.md) §11.12。
 
 ### 4.5 Splash 引擎（2026-09-23 接入，runbook §29）
 

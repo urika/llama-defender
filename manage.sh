@@ -1890,8 +1890,9 @@ PYEOF
 }
 
 cmd_models_validate() {
-    python3 - <<'PYEOF'
-import os, sys
+    local conf_file="${1:-$ACTIVE_CONF}"
+    python3 - "$conf_file" <<'PYEOF'
+import os, re, sys
 sys.path.insert(0, os.getcwd())
 import model_registry
 
@@ -1905,8 +1906,29 @@ if err:
     sys.exit(1)
 if not from_file:
     print("⚠ configs/models.json 不存在 — 将使用兼容合成目录（行为等价，但无法配置多云模型）")
+    sys.exit(0)
+print(f"✓ configs/models.json 校验通过 (hash={model_registry.catalog_hash()})")
+
+# DEF-340 守卫：现役 conf 的 MODEL_NAME 必须有目录条目——条目缺失时目录
+# request_quirks / reasoning_effort_levels 对本地路径整体静默失效（Qwen4 接入期
+# 实证：引擎级 max_tokens 下限与 effort 透传同时失明，且无任何报错）。
+conf_path = sys.argv[1] if len(sys.argv) > 1 else ""
+model_name = ""
+if conf_path and os.path.exists(conf_path):
+    with open(conf_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = re.match(r'\s*(?:export\s+)?MODEL_NAME\s*=\s*["\']([^"\']+)["\']', line)
+            if m:
+                model_name = m.group(1)
+if not model_name:
+    print(f"⚠ 现役 conf 未声明 MODEL_NAME（{conf_path or '无 active.conf'}）— 跳过目录覆盖检查")
+elif model_name in model_registry.list_models():
+    print(f"✓ 现役 MODEL_NAME 有目录条目: {model_name}")
 else:
-    print(f"✓ configs/models.json 校验通过 (hash={model_registry.catalog_hash()})")
+    print(f"✗ 现役 MODEL_NAME 无目录条目: {model_name}")
+    print("  后果：目录 request_quirks / reasoning_effort_levels 对本地路径静默失效（DEF-340）")
+    print("  修复：在 configs/models.json 的 models 下补该条目（provider=local）")
+    sys.exit(1)
 sys.exit(0)
 PYEOF
 }
@@ -3012,7 +3034,8 @@ llama.cpp / Rapid-MLX 服务管理脚本
 
 模型目录:
   models               显示模型目录（providers/models/routes、key 就绪状态、hash）
-  models-validate      校验 configs/models.json（坏文件非零退出）
+  models-validate [conf]
+                       校验 configs/models.json（坏文件非零退出）＋现役 MODEL_NAME 的目录覆盖守卫（DEF-340）
   secrets-list         列出密钥在钥匙串中的就绪状态（service=llama.cpp-proxy）
   secrets-import       把 configs/secret.local.conf 的明文密钥迁移进钥匙串（不回显值）
 
@@ -3184,7 +3207,7 @@ main() {
             cmd_models
             ;;
         models-validate)
-            cmd_models_validate
+            cmd_models_validate "${2:-}"
             ;;
         config-lint)
             cmd_config_lint "${2:-}"

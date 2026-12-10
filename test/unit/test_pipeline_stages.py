@@ -12,6 +12,7 @@ import sys
 import threading
 import unittest
 import urllib.error
+from contextlib import ExitStack
 from unittest.mock import patch, MagicMock
 
 import proxy_state as _ps
@@ -47,6 +48,7 @@ from pipeline import (
     BackendDispatcher,
     MemoryInjectStage,
     HandoffInjectStage,
+    _reformat_effort_for_reroute,
 )
 
 
@@ -1215,6 +1217,216 @@ class TestBackendDispatcher(unittest.TestCase):
         self.assertEqual(ctx._route_reason, "cloud_provider_cooldown")
         self.assertEqual(ctx.openai_body["model"], _ps.MODEL_NAME)
 
+    # ---- DEF-340：云端→本地改派后 effort/thinking 按本地目标重定 ----
+    # 生产实测（2026-12-10，39h）：26 次回落里 14 次把云端路径写的 reasoning_effort
+    # 原样带给了本地引擎——本地面不得被回落路径绕过。
+
+    _LOCAL_ENTRY = {"provider": "local",
+                    "capabilities": {"reasoning_effort_levels": ["none", "low", "high", "xhigh"]},
+                    "request_quirks": {}}
+
+    def _cloud_formatted_ctx(self, reasoning_effort="high", thinking=None, session_id="s_reroute"):
+        """模拟 FormatConverter 按**云端目标**格式化后的请求体进入派发。"""
+        ctx = self._make_ctx(target="cloud", total_chars=200000, session_id=session_id)
+        ctx.body = {"model": "claude-sonnet-4-6", "max_tokens": 4096,
+                    "output_config": {"effort": "high"}, "thinking": {"type": "adaptive"}}
+        ctx.openai_body = {
+            "model": "deepseek-flash", "messages": [],
+            "thinking": thinking if thinking is not None else {"type": "disabled"},
+            "reasoning_effort": reasoning_effort,
+        }
+        return ctx
+
+    def _local_formatted_ctx(self, session_id, effort="high", reasoning_effort="none"):
+        """模拟 FormatConverter 按**本地目标**格式化后的请求体（固定档 none）。"""
+        ctx = self._make_ctx(target="local", session_id=session_id)
+        ctx.body = {"model": "claude-sonnet-4-6", "max_tokens": 4096,
+                    "output_config": {"effort": effort}, "thinking": {"type": "adaptive"}}
+        ctx.openai_body = {"model": _ps.MODEL_NAME, "messages": [],
+                           # 固定档 none ⇒ 关思考；其它固定档 ⇒ 客户端透传的 adaptive
+                           "thinking": {"type": "disabled"} if reasoning_effort == "none"
+                           else {"type": "adaptive"},
+                           "reasoning_effort": reasoning_effort,
+                           "reasoning_budget_tokens": 4096}
+        return ctx
+
+    @staticmethod
+    def _sent_body(mock_open):
+        """最后一次 urlopen 实际发出的请求体（改派后那一跳）。"""
+        return json.loads(mock_open.call_args[0][0].data.decode("utf-8"))
+
+    def _catalog(self, name, entry):
+        """只替换一个目录条目，其余走真实目录（候选链解析不受影响）。"""
+        import model_registry
+        real = model_registry.get_model
+        return patch.object(model_registry, "get_model",
+                            side_effect=lambda n: json.loads(json.dumps(entry))
+                            if n == name and entry is not None else real(n))
+
+    def _reroute_cloud_to_local(self, ctx, pre_dispatch=True, **knobs):
+        """跑一遍云端→本地回落；pre_dispatch＝无可用云端候选（改派点各不同）。"""
+        stage = BackendDispatcher(llama_lock=self._mock_lock, cloud_lock=self._mock_lock,
+                                  handler=self._mock_handler)
+
+        def side_effect(req, timeout):
+            if "deepseek" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 503, "Unavailable", {},
+                                             io.BytesIO(b"down"))
+            return self._mock_urlopen(200)
+
+        # 三旋钮显式钉缺省（不受 shell 环境影响），knobs 覆盖
+        base = {"LOCAL_REASONING_EFFORT": "engine_default",
+                "REASONING_EFFORT_OVERRIDE_ENABLED": False,
+                "FNF_ESCALATION_ENABLED": False,
+                "FNF_ESCALATION_LOCAL_ENABLED": False}
+        base.update(knobs)
+        patches = [self._catalog(_ps.MODEL_NAME, self._LOCAL_ENTRY)]
+        patches += [patch.object(_ps, "PROXY_" + k, v) for k, v in base.items()]
+        if pre_dispatch:
+            patches.append(patch.object(_ps, "PROXY_CLOUD_API_KEY", ""))
+            patches.append(patch("pipeline.urllib.request.urlopen",
+                                 return_value=self._mock_urlopen(200)))
+        else:
+            patches.append(patch.object(_ps, "PROXY_CLOUD_API_KEY", "sk-key"))
+            patches.append(patch.object(_ps, "PROXY_ROUTE_FALLBACK_ENABLED", True))
+            patches.append(patch("pipeline.urllib.request.urlopen", side_effect=side_effect))
+        with ExitStack() as stack:
+            mocks = [stack.enter_context(p) for p in patches]
+            stage.process(ctx)
+        return self._sent_body(mocks[-1])       # urlopen 恒为最后一项
+
+    def _reroute_local_to_cloud(self, ctx, session_id, cloud_entry, **knobs):
+        """跑一遍本地→云端回落（本地引擎拒连）。"""
+        stage = BackendDispatcher(llama_lock=self._mock_lock, cloud_lock=self._mock_lock,
+                                  handler=self._mock_handler)
+        _ps._cloud_cooldown_start[session_id] = 0.0
+        _ps._SESSION_ROUTE_MAP[session_id] = "local_forced"
+        _ps._SESSION_ROUTE_FORCE_SOURCE[session_id] = "cloud_failures"
+
+        def side_effect(req, timeout):
+            if _ps.LLAMA_BASE in req.full_url:
+                raise urllib.error.URLError("Connection refused")
+            return self._mock_urlopen(200)
+
+        patches = [self._catalog("deepseek-v4-flash", cloud_entry),
+                   patch.object(_ps, "PROXY_CLOUD_API_KEY", "sk-key"),
+                   patch.object(_ps, "PROXY_ROUTE_FALLBACK_ENABLED", True),
+                   patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", False),
+                   patch.object(_ps, "PROXY_FNF_ESCALATION_LOCAL_ENABLED", False)]
+        patches += [patch.object(_ps, "PROXY_" + k, v) for k, v in knobs.items()]
+        patches.append(patch("pipeline.urllib.request.urlopen", side_effect=side_effect))
+        with ExitStack() as stack:
+            mocks = [stack.enter_context(p) for p in patches]
+            stage.process(ctx)
+        return self._sent_body(mocks[-1])       # urlopen 恒为最后一项
+
+    def test_reroute_cloud_to_local_strips_cloud_effort(self):
+        """无可用云端候选 ⇒ 回落本地：云端决定的 high 不得落到本地引擎（缺省策略）。"""
+        ctx = self._cloud_formatted_ctx()
+        sent = self._reroute_cloud_to_local(ctx)
+        self.assertEqual(ctx._route_reason, "cloud_no_api_key")
+        self.assertNotIn("reasoning_effort", sent)
+        # 云端 quirk/直答造成的 thinking:disabled 不带入本地——回到客户端透传基线
+        self.assertEqual(sent["thinking"], {"type": "adaptive"})
+        self.assertNotIn("X-Proxy-Effort-Applied", self._mock_handler._route_response_headers)
+
+    def test_reroute_cloud_to_local_drops_cloud_only_thinking(self):
+        """客户端没带 thinking：云端加的 thinking:disabled 回落本地后整键移除。"""
+        ctx = self._cloud_formatted_ctx()
+        del ctx.body["thinking"]
+        sent = self._reroute_cloud_to_local(ctx)
+        self.assertNotIn("thinking", sent)
+        self.assertNotIn("reasoning_effort", sent)
+
+    def test_reroute_cloud_to_local_applies_fixed_policy(self):
+        """云端 503 ⇒ 异常回落：本地固定档生效，生效证据头随之刷新。"""
+        ctx = self._cloud_formatted_ctx(reasoning_effort="xhigh")   # 例如被云端 E2 升过档
+        sent = self._reroute_cloud_to_local(ctx, pre_dispatch=False,
+                                               LOCAL_REASONING_EFFORT="low")
+        self.assertEqual(ctx._route_target, "local_forced")
+        self.assertEqual(sent["reasoning_effort"], "low")
+        self.assertEqual(ctx._effort_source, "fixed")
+        self.assertEqual(self._mock_handler._route_response_headers.get("X-Proxy-Effort-Applied"),
+                         "low")
+
+    def test_reroute_cloud_to_local_keeps_explicit_header(self):
+        ctx = self._cloud_formatted_ctx()
+        ctx._effort_header_override = "none"
+        sent = self._reroute_cloud_to_local(ctx, REASONING_EFFORT_OVERRIDE_ENABLED=True)
+        self.assertEqual(sent["reasoning_effort"], "none")
+        self.assertEqual(sent["thinking"], {"type": "disabled"})
+        self.assertEqual(self._mock_handler._route_response_headers.get("X-Proxy-Effort-Applied"),
+                         "none")
+
+    def test_reroute_cloud_to_local_restores_route_nothink(self):
+        """路由级直答：云端路径把 none 改写成了客户端 high，回落本地须恢复 none。"""
+        ctx = self._cloud_formatted_ctx(reasoning_effort="high", thinking={"type": "disabled"})
+        ctx._route_thinking_disabled = True
+        sent = self._reroute_cloud_to_local(ctx)
+        self.assertEqual(sent["reasoning_effort"], "none")
+        self.assertEqual(sent["thinking"], {"type": "disabled"})
+        # 路由级直答不走「显式 effort 通道」——证据头面不变
+        self.assertNotIn("X-Proxy-Effort-Applied", self._mock_handler._route_response_headers)
+
+    def test_reroute_cloud_to_local_does_not_leak_cloud_e2(self):
+        """云端 E2 升档值不得落到本地：本地 E2 缺省关 ⇒ 引擎缺省。"""
+        ctx = self._cloud_formatted_ctx(reasoning_effort="xhigh")
+        with patch("loop_detection._fnfb_session_total", return_value=99):
+            sent = self._reroute_cloud_to_local(
+                ctx, pre_dispatch=False, FNF_ESCALATION_ENABLED=True)
+        self.assertNotIn("reasoning_effort", sent)
+
+    def test_reroute_local_to_cloud_drops_local_pin(self):
+        """本地固定档 none 不得发给档位不含 none 的云端模型；客户端 effort 按云端档位映射。"""
+        entry = {"provider": "deepseek",
+                 "capabilities": {"reasoning_effort_levels": ["low", "medium", "high"]},
+                 "request_quirks": {}}
+        ctx = self._local_formatted_ctx("s_lc_pin")
+        sent = self._reroute_local_to_cloud(ctx, "s_lc_pin", entry)
+        self.assertEqual(ctx._route_reason, "local_failure_fallback")
+        self.assertEqual(sent["reasoning_effort"], "high")
+        self.assertEqual(sent["thinking"], {"type": "adaptive"})
+        self.assertNotIn("reasoning_budget_tokens", sent)      # 本地专属字段不外发
+        self.assertEqual(ctx._effort_source, "")
+        self.assertNotIn("X-Proxy-Effort-Applied", self._mock_handler._route_response_headers)
+
+    def test_reroute_local_to_cloud_out_of_levels_sends_nothing(self):
+        """客户端 effort=none 而云端档位不含 none ⇒ 不发（档位外的值会被云端拒收）。"""
+        entry = {"provider": "deepseek",
+                 "capabilities": {"reasoning_effort_levels": ["low", "medium", "high"]},
+                 "request_quirks": {}}
+        ctx = self._local_formatted_ctx("s_lc_none", effort="none")
+        sent = self._reroute_local_to_cloud(ctx, "s_lc_none", entry)
+        self.assertNotIn("reasoning_effort", sent)
+        self.assertEqual(sent["thinking"], {"type": "adaptive"})
+
+    def test_reroute_local_to_cloud_without_levels(self):
+        """云端模型无档位（deepseek 系目录外）：不发 reasoning_effort。"""
+        ctx = self._local_formatted_ctx("s_lc_nolevel")
+        sent = self._reroute_local_to_cloud(ctx, "s_lc_nolevel", None)
+        self.assertNotIn("reasoning_effort", sent)
+        self.assertNotIn("reasoning_budget_tokens", sent)
+
+    def test_reroute_local_to_cloud_applies_cloud_quirk(self):
+        entry = {"provider": "deepseek", "capabilities": {},
+                 "request_quirks": {"force_thinking_disabled": True}}
+        ctx = self._local_formatted_ctx("s_lc_quirk", reasoning_effort="low")
+        sent = self._reroute_local_to_cloud(ctx, "s_lc_quirk", entry)
+        self.assertEqual(sent["thinking"], {"type": "disabled"})
+        self.assertNotIn("reasoning_effort", sent)
+
+    def test_reroute_local_to_cloud_keeps_cloud_e2(self):
+        """回落到云端后 E2 仍是云端语义（饱和升档），本地证据面不出现。"""
+        entry = {"provider": "deepseek",
+                 "capabilities": {"reasoning_effort_levels": ["low", "medium", "high"]},
+                 "request_quirks": {}}
+        ctx = self._local_formatted_ctx("s_lc_e2", effort="low", reasoning_effort="low")
+        with patch("loop_detection._fnfb_session_total", return_value=99):
+            sent = self._reroute_local_to_cloud(ctx, "s_lc_e2", entry,
+                                                FNF_ESCALATION_ENABLED=True)
+        self.assertEqual(sent["reasoning_effort"], "medium")
+        self.assertEqual(ctx._effort_source, "")
+
     @patch.object(_ps, "PROXY_CLOUD_API_KEY", "sk-real-key")
     def test_cloud_dispatch_success(self):
         stage = BackendDispatcher(llama_lock=self._mock_lock, cloud_lock=self._mock_lock, handler=self._mock_handler)
@@ -2115,6 +2327,428 @@ class TestReasoningEffortPassthrough(unittest.TestCase):
         self.assertNotIn("reasoning_effort", out)  # 顶层杂键不得进入 Anthropic 载荷
 
 
+class TestLocalReasoningEffortPolicy(unittest.TestCase):
+    """DEF-340：本地 reasoning effort 面（基线策略 / 显式 header 通道 / E2 本地开关）。
+
+    缺省三旋钮＝补目录档位前的行为（代理不发 effort）；本地模型有目录档位时，
+    客户端 effort（claude CLI 每轮带 high）不得被直接透传。
+    """
+
+    MODEL = "test/local-q4"
+    LEVELS = ["none", "low", "high", "xhigh"]
+
+    def _ctx(self, header="", body_extra=None, route_disabled=False, target="local"):
+        body = {"model": "claude-sonnet-4-6", "max_tokens": 32000,
+                "output_config": {"effort": "high"}, "thinking": {"type": "adaptive"}}
+        body.update(body_extra or {})
+        ctx = PipelineContext(
+            messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            body=body, is_stream=False)
+        ctx._route_target = target
+        ctx._effort_header_override = header
+        ctx._route_thinking_disabled = route_disabled
+        ctx.session_id = "sess_effort_test"
+        return ctx
+
+    def _run(self, ctx, levels=LEVELS, policy="engine_default", override=False,
+             e2=False, e2_local=False, saturated=False, cloud_model="k3",
+             real_catalog=False):
+        import model_registry
+        ctx._route_cloud_model = cloud_model
+        entry = ({"provider": "local",
+                  "capabilities": {"reasoning_effort_levels": list(levels)},
+                  "request_quirks": {}} if levels is not None else None)
+
+        def _get_model(name):
+            if entry is not None and name == self.MODEL:
+                return json.loads(json.dumps(entry))
+            return None
+        patches = [
+            patch.object(_ps, "MODEL_NAME", self.MODEL),
+            patch.object(_ps, "PROXY_LOCAL_REASONING_EFFORT", policy),
+            patch.object(_ps, "PROXY_REASONING_EFFORT_OVERRIDE_ENABLED", override),
+            patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", e2),
+            patch.object(_ps, "PROXY_FNF_ESCALATION_LOCAL_ENABLED", e2_local),
+            patch("loop_detection._fnfb_session_total",
+                  return_value=99 if saturated else 0),
+        ]
+        if not real_catalog:
+            patches.append(patch.object(model_registry, "get_model", side_effect=_get_model))
+        with ExitStack() as stack:
+            mocks = [stack.enter_context(p) for p in patches]
+            out = FormatConverter().process(ctx)
+        out._e2_consulted = mocks[5].called
+        return out
+
+    # ---- 缺省＝今日行为 ----
+
+    def test_default_policy_does_not_forward_client_high(self):
+        """陷阱回归：本地模型有档位时，客户端 effort=high 不得被直接透传。"""
+        ctx = self._run(self._ctx())
+        self.assertNotIn("reasoning_effort", ctx.openai_body)
+        self.assertEqual(ctx._effort_source, "")
+
+    def test_default_policy_without_catalog_entry(self):
+        ctx = self._run(self._ctx(), levels=None)
+        self.assertNotIn("reasoning_effort", ctx.openai_body)
+        self.assertEqual(ctx._effort_source, "")
+
+    def test_e2_not_armed_locally_by_default(self):
+        """补档位不得作为副作用解锁 E2：本地 E2 开关缺省关 ⇒ 饱和会话也不升档。"""
+        ctx = self._run(self._ctx(), policy="client", e2=True, saturated=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "high")
+        self.assertFalse(ctx._e2_consulted)
+
+    # ---- 显式 header 通道 ----
+
+    def test_header_ignored_when_channel_disabled(self):
+        ctx = self._run(self._ctx(header="low"), override=False)
+        self.assertNotIn("reasoning_effort", ctx.openai_body)
+        self.assertEqual(ctx._effort_source, "")
+
+    def test_header_none_disables_thinking(self):
+        ctx = self._run(self._ctx(header="none"), override=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "none")
+        self.assertEqual(ctx.openai_body.get("thinking"), {"type": "disabled"})
+        self.assertEqual(ctx._effort_source, "header")
+
+    def test_header_off_alias_normalized(self):
+        ctx = self._run(self._ctx(header="Off"), override=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "none")
+
+    def test_header_overrides_fixed_policy(self):
+        ctx = self._run(self._ctx(header="xhigh"), policy="low", override=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "xhigh")
+        self.assertEqual(ctx._effort_source, "header")
+
+    def test_header_invalid_value_falls_back_to_policy(self):
+        ctx = self._run(self._ctx(header="bogus"), policy="low", override=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "low")
+        self.assertEqual(ctx._effort_source, "fixed")
+
+    def test_header_without_levels_not_applied(self):
+        ctx = self._run(self._ctx(header="low"), levels=None, override=True)
+        self.assertNotIn("reasoning_effort", ctx.openai_body)
+        self.assertEqual(ctx._effort_source, "")
+
+    def test_header_never_touches_cloud_route(self):
+        ctx = self._run(self._ctx(header="none", target="cloud"), override=True,
+                        real_catalog=True)
+        # 云端路径逐字不变：客户端 high 经 k3 档位映射
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "high")
+        self.assertEqual(ctx._effort_source, "")
+
+    # ---- 固定档 / client 策略 ----
+
+    def test_fixed_policy_pins_level(self):
+        ctx = self._run(self._ctx(), policy="low")
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "low")
+        self.assertEqual(ctx._effort_source, "fixed")
+
+    def test_fixed_policy_is_e2_proof(self):
+        ctx = self._run(self._ctx(), policy="low", e2=True, e2_local=True, saturated=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "low")
+        self.assertFalse(ctx._e2_consulted)
+
+    def test_invalid_policy_falls_back_to_engine_default(self):
+        ctx = self._run(self._ctx(), policy="bogus")
+        self.assertNotIn("reasoning_effort", ctx.openai_body)
+
+    def test_client_policy_forwards_client_effort(self):
+        ctx = self._run(self._ctx(), policy="client")
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "high")
+        self.assertEqual(ctx._effort_source, "client")
+
+    def test_client_policy_maps_unsupported_level(self):
+        """max 不在本地档位 ⇒ 就近向下取 xhigh（沿用 _map_effort_to_levels 口径）。"""
+        ctx = self._run(self._ctx(body_extra={"output_config": {"effort": "max"}}),
+                        policy="client")
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "xhigh")
+
+    def test_client_policy_thinking_disabled_is_none(self):
+        """SWE_CLI_MAX_THINKING_TOKENS=0 的 CLI 形态：thinking:disabled ⇒ effort none。"""
+        ctx = self._run(self._ctx(body_extra={"thinking": {"type": "disabled"},
+                                               "output_config": {}}), policy="client")
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "none")
+        self.assertEqual(ctx.openai_body.get("thinking"), {"type": "disabled"})
+
+    def test_client_policy_without_client_value_sends_nothing(self):
+        ctx = self._run(self._ctx(body_extra={"output_config": {},
+                                              "thinking": {"type": "adaptive"}}),
+                        policy="client")
+        self.assertNotIn("reasoning_effort", ctx.openai_body)
+
+    def test_route_thinking_disabled_wins_over_everything(self):
+        """haiku 档路由级直答优先：前段已发 effort none，策略与 header 都不覆盖。"""
+        ctx = self._run(self._ctx(header="high", route_disabled=True),
+                        policy="high", override=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "none")
+        self.assertEqual(ctx._effort_source, "")
+
+    # ---- E2 本地开关 ----
+
+    def test_e2_bumps_locally_only_with_local_flag(self):
+        ctx = self._run(self._ctx(), policy="client", e2=True, e2_local=True, saturated=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "xhigh")
+        self.assertEqual(ctx._effort_source, "e2")
+
+    def test_e2_never_overrides_route_thinking_disabled(self):
+        """本地 E2 开启时也不得越过路由级直答（haiku 档必须保持 effort none）。"""
+        ctx = self._run(self._ctx(route_disabled=True), e2=True, e2_local=True, saturated=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "none")
+        self.assertFalse(ctx._e2_consulted)
+
+    def test_e2_never_escalates_explicit_no_thinking(self):
+        """显式关思考（客户端 thinking:disabled）不被 E2 升档——与路由级直答同口径。"""
+        off = {"thinking": {"type": "disabled"}}
+        out = self._run(self._ctx(body_extra=off), policy="client",
+                        e2=True, e2_local=True, saturated=True)
+        self.assertEqual(out.openai_body["reasoning_effort"], "none")
+        self.assertEqual(out._effort_source, "client")
+        out = self._run(self._ctx(body_extra=off), policy="engine_default",
+                        e2=True, e2_local=True, saturated=True)
+        self.assertNotIn("reasoning_effort", out.openai_body)
+        self.assertEqual(out._effort_source, "")
+
+    def test_e2_cloud_path_unchanged(self):
+        """回归锚：云端 E2 行为逐字不变（k3 low→high），不受本地开关影响。"""
+        ctx = self._run(self._ctx(target="cloud",
+                                  body_extra={"output_config": {"effort": "low"}}),
+                        e2=True, saturated=True, real_catalog=True)
+        self.assertEqual(ctx.openai_body.get("reasoning_effort"), "high")
+
+    # ---- 映射纯函数 ----
+
+    def test_map_none_requires_backend_support(self):
+        from pipeline import _map_effort_to_levels, _effort_normalized
+        self.assertEqual(_map_effort_to_levels("none", ["none", "low"]), "none")
+        self.assertIsNone(_map_effort_to_levels("none", ["low", "high"]))  # glm「无 disabled」
+        self.assertEqual(_map_effort_to_levels("low", ["none", "low", "high"]), "low")
+        self.assertEqual(_effort_normalized("off"), "none")
+        self.assertEqual(_effort_normalized(" engine_default "), "")
+        self.assertEqual(_effort_normalized("XHigh"), "xhigh")
+
+    # ---- 入口留存与响应头 ----
+
+    def test_request_parser_keeps_raw_header_value(self):
+        body = {"model": "claude-sonnet-4-6", "max_tokens": 64, "messages": [],
+                "_x_proxy_reasoning_effort": "  Low "}
+        ctx = RequestParser().process(PipelineContext(body=body))
+        self.assertEqual(ctx._effort_header_override, "Low")
+
+    def test_request_parser_default_empty(self):
+        ctx = RequestParser().process(PipelineContext(
+            body={"model": "claude-sonnet-4-6", "max_tokens": 64, "messages": []}))
+        self.assertEqual(ctx._effort_header_override, "")
+
+    def test_response_header_only_when_explicit(self):
+        stage = BackendDispatcher(llama_lock=MagicMock(), cloud_lock=MagicMock(),
+                                  handler=MagicMock())
+        applied = self._run(self._ctx(), policy="low")
+        stage._set_route_headers(applied)
+        self.assertEqual(stage._handler._route_response_headers.get("X-Proxy-Effort-Applied"), "low")
+
+        stage2 = BackendDispatcher(llama_lock=MagicMock(), cloud_lock=MagicMock(),
+                                   handler=MagicMock())
+        plain = self._run(self._ctx())          # 缺省策略：响应头面零变化
+        stage2._set_route_headers(plain)
+        self.assertNotIn("X-Proxy-Effort-Applied", stage2._handler._route_response_headers)
+        self.assertEqual(len(stage2._handler._route_response_headers), 4)
+
+    def test_status_reports_process_truth(self):
+        from admin_server import _reasoning_effort_status
+        with patch.object(_ps, "MODEL_NAME", "local-default"), \
+                patch.object(_ps, "PROXY_LOCAL_REASONING_EFFORT", "low"), \
+                patch.object(_ps, "PROXY_REASONING_EFFORT_OVERRIDE_ENABLED", True):
+            st = _reasoning_effort_status()
+        self.assertEqual(st["policy"], "low")
+        self.assertTrue(st["override_channel_enabled"])
+        self.assertFalse(st["e2_local_enabled"])
+        self.assertTrue(st["local_model_in_catalog"])
+        # local-default 条目无 reasoning_effort_levels ⇒ None（任何策略都无法生效）
+        self.assertIsNone(st["local_levels"])
+
+
+class TestEffortRerouteReformat(unittest.TestCase):
+    """DEF-340：改派（云端↔本地回落）后 thinking/effort 按新目标重定（纯函数）。
+
+    FormatConverter 只按请求进入时的目标定这两字段；BackendDispatcher 改派只换
+    model。重定＝回到透传基线 → 新目标的 thinking 前置规则 → 同一个 effort 决策。
+    """
+
+    MODEL = "test/local-q4"
+    LOCAL = {"provider": "local",
+             "capabilities": {"reasoning_effort_levels": ["none", "low", "high", "xhigh"]},
+             "request_quirks": {}}
+    CLOUD = {"provider": "deepseek",
+             "capabilities": {"reasoning_effort_levels": ["low", "medium", "high"]},
+             "request_quirks": {}}
+
+    def _reformat(self, body_fields, entry, is_local, client=None, header="",
+                  route_nothink=False, **knobs):
+        """client 里取值为 None 的键＝客户端没带该字段。E2 饱和计数恒打桩为 99。"""
+        client_body = {"model": "claude-sonnet-4-6", "max_tokens": 32000,
+                       "output_config": {"effort": "high"}, "thinking": {"type": "adaptive"}}
+        for k, v in (client or {}).items():
+            if v is None:
+                client_body.pop(k, None)
+            else:
+                client_body[k] = v
+        ctx = PipelineContext(
+            messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            body=client_body, is_stream=False)
+        ctx._route_target = "local" if is_local else "cloud"
+        ctx._effort_header_override = header
+        ctx._route_thinking_disabled = route_nothink
+        ctx.session_id = "sess_reroute"
+        body = {"model": self.MODEL if is_local else "deepseek-flash", "messages": [],
+                **body_fields}
+        base = {"LOCAL_REASONING_EFFORT": "engine_default",
+                "REASONING_EFFORT_OVERRIDE_ENABLED": False,
+                "FNF_ESCALATION_ENABLED": False,
+                "FNF_ESCALATION_LOCAL_ENABLED": False}
+        base.update(knobs)
+        with ExitStack() as stack:
+            for k, v in base.items():
+                stack.enter_context(patch.object(_ps, "PROXY_" + k, v))
+            stack.enter_context(patch("loop_detection._fnfb_session_total", return_value=99))
+            _reformat_effort_for_reroute(ctx, body, entry, is_local)
+        return ctx, body
+
+    # ---- 云端 → 本地 ----
+
+    def test_to_local_default_policy_strips_cloud_effort(self):
+        ctx, body = self._reformat(
+            {"thinking": {"type": "disabled"}, "reasoning_effort": "high"}, self.LOCAL, True)
+        self.assertNotIn("reasoning_effort", body)
+        self.assertEqual(body["thinking"], {"type": "adaptive"})
+        self.assertEqual(ctx._effort_source, "")
+
+    def test_to_local_without_catalog_entry(self):
+        """本地模型无目录档位：策略无法落档 ⇒ 引擎缺省（WARN 不静默）。"""
+        ctx, body = self._reformat(
+            {"thinking": {"type": "disabled"}, "reasoning_effort": "high"}, None, True,
+            LOCAL_REASONING_EFFORT="high")
+        self.assertNotIn("reasoning_effort", body)
+
+    def test_to_local_client_policy_forwards_client_effort(self):
+        ctx, body = self._reformat({"reasoning_effort": "max"}, self.LOCAL, True,
+                                   LOCAL_REASONING_EFFORT="client")
+        self.assertEqual(body["reasoning_effort"], "high")      # 按本地档位映射
+        self.assertEqual(ctx._effort_source, "client")
+
+    def test_to_local_fixed_policy(self):
+        ctx, body = self._reformat({"reasoning_effort": "high"}, self.LOCAL, True,
+                                   LOCAL_REASONING_EFFORT="low")
+        self.assertEqual(body["reasoning_effort"], "low")
+        self.assertEqual(ctx._effort_source, "fixed")
+
+    def test_to_local_header_wins(self):
+        ctx, body = self._reformat({"reasoning_effort": "high"}, self.LOCAL, True,
+                                   header="none", REASONING_EFFORT_OVERRIDE_ENABLED=True,
+                                   LOCAL_REASONING_EFFORT="low")
+        self.assertEqual(body["reasoning_effort"], "none")
+        self.assertEqual(body["thinking"], {"type": "disabled"})
+        self.assertEqual(ctx._effort_source, "header")
+
+    def test_to_local_header_ignored_when_channel_off(self):
+        ctx, body = self._reformat({"reasoning_effort": "high"}, self.LOCAL, True,
+                                   header="none", LOCAL_REASONING_EFFORT="low")
+        self.assertEqual(body["reasoning_effort"], "low")
+        self.assertEqual(ctx._effort_source, "fixed")
+
+    def test_to_local_no_client_thinking_drops_cloud_only_disabled(self):
+        """客户端没带 thinking：云端加的 thinking:disabled 不带入本地（整键移除）。"""
+        ctx, body = self._reformat({"thinking": {"type": "disabled"},
+                                    "reasoning_effort": "high"}, self.LOCAL, True,
+                                   client={"thinking": None})
+        self.assertNotIn("thinking", body)
+        self.assertNotIn("reasoning_effort", body)
+
+    def test_to_local_route_nothink_kept(self):
+        """路由级直答：云端路径把 none 改写成了客户端 high，回落本地须恢复 none。"""
+        ctx, body = self._reformat({"reasoning_effort": "high"}, self.LOCAL, True,
+                                   route_nothink=True)
+        self.assertEqual(body["reasoning_effort"], "none")
+        self.assertEqual(body["thinking"], {"type": "disabled"})
+        self.assertEqual(ctx._effort_source, "")
+
+    def test_to_local_strips_cloud_e2_value(self):
+        """本地面 E2 缺省关：云端带来的升档值被剥离后不得在本地被重新升档。"""
+        ctx, body = self._reformat({"reasoning_effort": "xhigh"}, self.LOCAL, True,
+                                   FNF_ESCALATION_ENABLED=True)
+        self.assertNotIn("reasoning_effort", body)
+
+    def test_to_local_e2_only_with_local_flag(self):
+        ctx, body = self._reformat({"reasoning_effort": "xhigh"}, self.LOCAL, True,
+                                   FNF_ESCALATION_ENABLED=True,
+                                   FNF_ESCALATION_LOCAL_ENABLED=True)
+        self.assertEqual(body["reasoning_effort"], "xhigh")     # 引擎缺省 + 饱和 ⇒ 最高档
+        self.assertEqual(ctx._effort_source, "e2")
+
+    # ---- 本地 → 云端 ----
+
+    def _local_body(self):
+        return {"thinking": {"type": "disabled"}, "reasoning_effort": "none",
+                "reasoning_budget_tokens": 4096}
+
+    def test_to_cloud_drops_local_pin(self):
+        ctx, body = self._reformat(self._local_body(), self.CLOUD, False)
+        self.assertEqual(body["reasoning_effort"], "high")      # 客户端 effort 按云端档位映射
+        self.assertEqual(body["thinking"], {"type": "adaptive"})
+        self.assertNotIn("reasoning_budget_tokens", body)
+        self.assertEqual(ctx._effort_source, "")
+
+    def test_to_cloud_out_of_levels_sends_nothing(self):
+        """客户端 effort=none 而云端档位不含 none ⇒ 不发（档位外的值会被云端拒收）。"""
+        ctx, body = self._reformat(self._local_body(), self.CLOUD, False,
+                                   client={"output_config": {"effort": "none"}})
+        self.assertNotIn("reasoning_effort", body)
+
+    def test_to_cloud_without_levels(self):
+        ctx, body = self._reformat(self._local_body(), None, False)
+        self.assertNotIn("reasoning_effort", body)
+        self.assertNotIn("reasoning_budget_tokens", body)
+
+    def test_to_cloud_applies_cloud_quirk(self):
+        entry = dict(self.CLOUD, request_quirks={"force_thinking_disabled": True})
+        # 本地固定档 low（未关思考）作预置态——云端 quirk 的 disabled 才可区分
+        ctx, body = self._reformat({"thinking": {"type": "adaptive"}, "reasoning_effort": "low"},
+                                   entry, False)
+        self.assertEqual(body["thinking"], {"type": "disabled"})
+
+    def test_to_cloud_keeps_client_passthrough_thinking(self):
+        ctx, body = self._reformat({"reasoning_effort": "none"}, self.CLOUD, False,
+                                   client={"thinking": {"type": "enabled", "budget_tokens": 2048}})
+        self.assertEqual(body["thinking"], {"type": "enabled", "budget_tokens": 2048})
+
+    def test_to_cloud_header_never_applies(self):
+        """显式 header 通道仅作用本地：回落云端不受其影响。"""
+        ctx, body = self._reformat({"reasoning_effort": "none"}, self.CLOUD, False,
+                                   header="none", REASONING_EFFORT_OVERRIDE_ENABLED=True)
+        self.assertEqual(body["reasoning_effort"], "high")
+
+    def test_to_cloud_e2_is_cloud_semantics(self):
+        ctx, body = self._reformat({"reasoning_effort": "low"}, self.CLOUD, False,
+                                   client={"output_config": {"effort": "low"}},
+                                   FNF_ESCALATION_ENABLED=True)
+        self.assertEqual(body["reasoning_effort"], "medium")
+        self.assertEqual(ctx._effort_source, "")
+
+    def test_idempotent_across_candidates(self):
+        """云端候选链逐个重定：每次都从透传基线出发（不沿用上一候选的值）。"""
+        with patch.object(_ps, "PROXY_FNF_ESCALATION_ENABLED", False):
+            ctx, body = self._reformat(self._local_body(), self.CLOUD, False)
+            first_effort = body["reasoning_effort"]
+            _reformat_effort_for_reroute(ctx, body, dict(self.CLOUD, request_quirks={
+                "force_thinking_disabled": True}), False)
+            self.assertEqual(body["reasoning_effort"], first_effort)
+            self.assertEqual(body["thinking"], {"type": "disabled"})
+            _reformat_effort_for_reroute(ctx, body, self.CLOUD, False)   # 再回到普通候选
+        self.assertEqual(body["thinking"], {"type": "adaptive"})
+        self.assertNotIn("reasoning_budget_tokens", body)
+
+
 class TestMinMaxTokensFloor(unittest.TestCase):
     """F1: thinking-only 模型 max_tokens 下限（GLM 空响应修复）."""
 
@@ -2241,6 +2875,23 @@ class TestThinkingBudgetGuard(unittest.TestCase):
         self.assertEqual(ctx.openai_body.get("thinking"), {"type": "disabled"})
         self.assertEqual(ctx.openai_body.get("reasoning_effort"), "none")
         self.assertEqual(ctx.openai_body.get("reasoning_budget_tokens"), 0)
+
+    def test_effort_header_synced_to_none_on_retry(self):
+        """DEF-340：降级重试实际以 none 运行——已登记的生效证据头同步；本来不带的不新增。"""
+        for initial, expected in (({"X-Proxy-Effort-Applied": "low"}, "none"),
+                                  ({"X-Proxy-Route-Target": "local"}, None)):
+            ctx = self._ctx()
+            handler = MagicMock()
+            handler._route_response_headers = dict(initial)
+            d = BackendDispatcher(handler=handler)
+            with patch.object(_ps, "PROXY_THINKING_GUARD_ENABLED", True), \
+                 patch.object(_ps, "PROXY_THINKING_GUARD_MAX_RETRY", 1), \
+                 patch("pipeline.urllib.request.urlopen",
+                       return_value=self._mock_resp(self._ok_resp())):
+                d._thinking_guard_retry(ctx, self._empty_resp(), "http://x/v1", "k")
+            self.assertEqual(handler._route_response_headers.get("X-Proxy-Effort-Applied"),
+                             expected)
+            self.assertEqual(len(handler._route_response_headers), len(initial))
 
     def test_no_retry_when_tool_calls_present(self):
         ctx = self._guard_ctx()

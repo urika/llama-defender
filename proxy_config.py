@@ -1319,6 +1319,37 @@ CONFIG_REGISTRY = {
         "doc": "F4-b E3 触发阈值：同会话循环干预总次数——硬断路（全摘工具）＋"
                "结构化报告（已试路径/测试状态轨迹/饱和时刻）供人审或上层调度。",
     },
+    "PROXY_LOCAL_REASONING_EFFORT": {
+        "defaults": {"all": "engine_default"},
+        "type": "str", "scope": "reloadable",
+        "doc": "本地后端 reasoning effort 基线策略（DEF-340）：engine_default＝代理不发 "
+               "reasoning_effort、引擎按自身缺省（＝本地模型补目录档位前的行为；claude CLI "
+               "每轮带 output_config.effort，直接透传会把生产从 low 翻到 high）；client＝"
+               "尊重客户端请求体 effort（按目录 reasoning_effort_levels 映射，"
+               "thinking:disabled 视为 none）；或固定档 none/low/medium/high/xhigh/max"
+               "（全部本地请求钉该档——切档免重启引擎，SIGHUP 即生效；off 为 none 别名）。"
+               "显式 header "
+               "X-Proxy-Reasoning-Effort（PROXY_REASONING_EFFORT_OVERRIDE_ENABLED）"
+               "优先于此；路由级 thinking_disabled 与固定档不被 F4-b E2 升档。",
+    },
+    "PROXY_REASONING_EFFORT_OVERRIDE_ENABLED": {
+        "defaults": {"all": "false"},
+        "type": "bool", "scope": "reloadable",
+        "doc": "按请求显式指定 reasoning effort 的通道（DEF-340）：请求头 "
+               "X-Proxy-Reasoning-Effort: none|low|medium|high|xhigh|max（off＝none 别名），"
+               "仅对本地后端"
+               "生效，优先于 PROXY_LOCAL_REASONING_EFFORT 与客户端请求体；生效值落日志 "
+               "[effort] 行与响应头 X-Proxy-Effort-Applied（臂是否真生效的机器证据）。"
+               "缺省关＝头被忽略并 WARN。本地模型须有目录档位，否则 WARN 不生效。",
+    },
+    "PROXY_FNF_ESCALATION_LOCAL_ENABLED": {
+        "defaults": {"all": "false"},
+        "type": "bool", "scope": "reloadable",
+        "doc": "F4-b E2（饱和思考档位提升）是否对本地后端生效（DEF-340）：E2 位于目录"
+               " levels 判定之内，本地模型补档位后才可达——作为补档位的副作用解锁不可"
+               "接受，须单独开关、单独验收（此前 E2 的全部实际命中面是云端 escalate 咨询）。"
+               "显式钉档（固定档/header）的请求不受 E2 升档。",
+    },
     "PROXY_LOOP_BASH_PATH_KEYS_ENABLED": {
         "defaults": {"all": "false"},
         "type": "bool", "scope": "reloadable",
