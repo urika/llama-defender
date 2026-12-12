@@ -133,6 +133,7 @@ from pipeline import (
     HandoffInjectStage,
     _INJECT_TAG_RE,
     _ctx_engine_on,
+    normalize_route_header,
     LifecycleClassifier,
     DynamicMaxTokens,
     SmartRouter,
@@ -1032,7 +1033,24 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 parsed = json.loads(body)
                 # Extract X-Proxy-Route-To header for single-request route override
-                parsed["_x_proxy_route_to"] = self.headers.get("X-Proxy-Route-To", "")
+                # 2026-12-13（hub 1213-2 ⏸2）：取值归一化（去首尾空白、转小写），
+                # 其余非法值 400。此前非法值被静默置空并落回自动路由——「仅本地」
+                # 写错会变成「可能上云」，且全程无日志。
+                try:
+                    parsed["_x_proxy_route_to"] = normalize_route_header(
+                        self.headers.get("X-Proxy-Route-To", ""))
+                except ValueError as _route_err:
+                    log(f"  -> [route] Invalid X-Proxy-Route-To value: {_route_err} — rejected 400",
+                        level="WARN")
+                    self._respond_json(
+                        {"error": {
+                            "type": "invalid_route_header",
+                            "message": f"Invalid X-Proxy-Route-To header: {_route_err}",
+                            "allowed": ["local", "cloud"],
+                        }},
+                        400,
+                    )
+                    return
                 # per-route 上下文管理豁免的 per-request 头（§10.1，TC25/27）
                 parsed["_x_proxy_context_managed_by"] = self.headers.get("X-Proxy-Context-Managed-By", "")
                 # 客户端超时（stainless SDK 的 X-Stainless-Timeout）——用于非流式

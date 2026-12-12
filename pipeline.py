@@ -524,6 +524,21 @@ def _split_session_key_by_system(ctx):
         _warn_diag("session_split", e)
 
 
+def normalize_route_header(raw):
+    """X-Proxy-Route-To 取值归一化（hub 1213-2 ⏸2，2026-12-13）。
+
+    只认 local / cloud，大小写不敏感、首尾空白忽略；未带或全空白返回 ""。
+    其余取值抛 ValueError——这个头是「仅本地」的表达，写错不得静默落回
+    自动路由（此前非法值被置空且无任何日志，带 local 意图的请求会按别名
+    偏好上云）。入口（Handler.do_POST）据此回 400。
+    """
+    v = str(raw or "").strip().lower()
+    if v in ("", "local", "cloud"):
+        return v
+    raise ValueError(
+        f"{str(raw)[:64]!r} is not a valid route target (expected 'local' or 'cloud')")
+
+
 # ============================================================================
 # Stage 0: RequestParser — parse raw body into PipelineContext
 # ============================================================================
@@ -602,9 +617,15 @@ class RequestParser(PipelineStage):
             except Exception as _e:
                 _warn_diag("ledger_scan", _e)
 
-        # Extract X-Proxy-Route-To header override (pre-extracted by Handler.do_POST)
-        route_override = body.get("_x_proxy_route_to", "")
-        ctx._route_header_override = route_override if route_override in ("local", "cloud") else ""
+        # Extract X-Proxy-Route-To header override (pre-extracted by Handler.do_POST，
+        # 入口已归一化并对非法值回 400)。走到这里的非法值只可能来自内部调用方，
+        # 仍只忽略——与此前行为一致。
+        try:
+            ctx._route_header_override = normalize_route_header(
+                body.get("_x_proxy_route_to", ""))
+        except ValueError as _re:
+            log(f"  [warn] Invalid X-Proxy-Route-To value from internal caller: {_re} — ignored")
+            ctx._route_header_override = ""
 
         # DEF-340: X-Proxy-Reasoning-Effort —— 按请求显式指定本地 reasoning effort
         # （通道旗标 PROXY_REASONING_EFFORT_OVERRIDE_ENABLED 缺省关；取舍在
