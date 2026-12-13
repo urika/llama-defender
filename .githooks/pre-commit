@@ -173,18 +173,13 @@ BACKEND_URL="${LLAMA_BASE_URL:-http://127.0.0.1:8081}"
 PROXY_URL="${PROXY_URL:-http://127.0.0.1:4000}"
 if pgrep -f "exp _exec" >/dev/null 2>&1 \
    || pgrep -f "run_agent.py" >/dev/null 2>&1; then
-  # 2026-09-27 (swe-eval L-49, 批期保护): swe-eval 评测批次在跑时跳过本层——
-  # 影子代理本身端口/状态已隔离(promptfoo_env.sh: PF_PROXY_PORT=4021, engine=off),
-  # 但层的模型内容断言要打**真实后端**(8081), 会与被测批次争推理资源, 且批期
-  # 提交是 L-49 的触发路径。单元层(CPU-only, 秒级)不受影响, 已在上方执行。
-  # 检测=批次驱动(exp _exec)或 run_agent 在跑; 复核: swe-test health batch。
+  # 2026-09-27 (swe-eval L-49, 批期保护): swe-eval 评测批次在跑时跳过 Promptfoo 真后端层
+  # （2026-12-13 FIX-P3-1: 移除此处早退 exit 0，确保下方纯静态 archmeta 契约门在批期仍执行）。
   echo ""
   echo "⏸️  pre-commit: 评测批次在跑(exp _exec/run_agent 存活)——跳过 Promptfoo 回归层, 避免与批次争引擎"
   echo "   批次收官后补跑: bash test/run_tests.sh --promptfoo"
   echo ""
-  exit 0
-fi
-if curl -sf --max-time 2 "$BACKEND_URL/v1/models" >/dev/null 2>&1 \
+elif curl -sf --max-time 2 "$BACKEND_URL/v1/models" >/dev/null 2>&1 \
    || curl -sf --max-time 2 "$BACKEND_URL/models" >/dev/null 2>&1; then
   echo ""
   echo "pre-commit: backend detected at $BACKEND_URL — running Promptfoo regression tests (shadow env, fast mode)..."
@@ -208,10 +203,9 @@ else
 fi
 
 # ------------------------------------------------------------
-# archmeta 适应度（S-23 P2 接线，2026-10-31，swe-eval 侧对称件见彼仓
-# .githooks/pre-commit）。按仓 scoping：只跑读本仓文件的 cf3（tdd 凭证链
-# = diagnostics.py/admin_server.py）；rule_fitness WARN-only（registry
-# 权威在 archmeta 仓）。快(<0.3s)/零后端(批期提交安全)/fail-open。
+# archmeta 适应度（S-23 P2 接线，2026-10-31；2026-12-13 FIX-P3-1 修正为 cf2
+# 并修复批期早退跳过）。按仓 scoping：只跑读本仓 diagnostics.py/admin_server.py
+# 的 cf2_metrics_view_segment；快(<0.3s)/零后端(批期提交安全)/fail-open。
 # 跳过：SKIP_ARCHMETA=1
 # ------------------------------------------------------------
 if [[ "${SKIP_ARCHMETA:-0}" == "1" ]]; then
@@ -221,10 +215,10 @@ else
   if [[ -f "$ARCHMETA/scripts/contract_fitness.py" ]]; then
     # 显式接住退出码：不依赖「赋值语句保留 $?」这个细节，也避免后续中间
     # 命令（echo/grep）覆盖 $? 后误判成败。
-    OUT="$(python3 "$ARCHMETA/scripts/contract_fitness.py" cf3_tdd_credential 2>&1)"
+    OUT="$(python3 "$ARCHMETA/scripts/contract_fitness.py" cf2_metrics_view_segment 2>&1)"
     archmeta_rc=$?
     if [[ $archmeta_rc -ne 0 ]]; then
-      echo "pre-commit(archmeta): cf3_tdd_credential FAIL (exit $archmeta_rc)——契约漂移，提交阻断（SKIP_ARCHMETA=1 可跳）" >&2
+      echo "pre-commit(archmeta): cf2_metrics_view_segment FAIL (exit $archmeta_rc)——契约漂移，提交阻断（SKIP_ARCHMETA=1 可跳）" >&2
       echo "$OUT" | tail -6 >&2
       exit 1
     fi
