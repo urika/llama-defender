@@ -50,11 +50,11 @@ Cloud:  Client (Anthropic SDK) → anthropic_proxy.py:4000 → DeepSeek / OpenAI
 仓库根目录下的核心 Python 模块约 46 个 + `manage.sh`。所有业务逻辑均围绕 `anthropic_proxy.py` → `pipeline.py` 的请求管线展开。
 
 > **明细已拆分** → [`docs/02-architecture-design/codebase-reference-20261017.md`](docs/02-architecture-design/codebase-reference-20261017.md)
-> （核心文件清单 / 管线 25 stage 全序 / 旁路系统详述 / 配置文件明细 / 工具清单 / Admin API 端点表）。
+> （核心文件清单 / 管线 34 stage 全序与旁路系统 / 配置文件明细 / 工具清单 / Admin API 端点表；注：2026-10-17 原稿为 25 stage 基线，实际 `anthropic_proxy.py:1569-1607` 已扩至 34 stage）。
 
 **入口三件套**（改代码前必知）：
 - [`anthropic_proxy.py`](anthropic_proxy.py)：HTTP 入口（ThreadingHTTPServer + Handler，双协议端点）
-- [`pipeline.py`](pipeline.py)：25 个可独立测试的 `PipelineStage`，请求处理全部在此
+- [`pipeline.py`](pipeline.py)：**34 个**可独立测试的 `PipelineStage`（与 `anthropic_proxy.py` 装配清单对齐），请求处理全部在此；**架构边界（2026-12-13 BC-2）**：仅承载 D2/D3 协议适配、缓存对齐、上下文机制与通用安全护栏，**严禁继续新增 D4 任务规划/工作流编排/外部 IDE 策略类 stage**（此类能力归 `agent_go`）
 - [`proxy_state.py`](proxy_state.py)：单一真相源——所有 `PROXY_*` 常量、共享状态、热重载规范
 
 **会话身份（2026-12-05 新增，DEF-334）**：会话 key 的唯一解析入口是
@@ -205,7 +205,7 @@ LLAMA_BASE_URL=http://127.0.0.1:8081/v1 PORT=4000 python3 anthropic_proxy.py
 
 > **1.3.1 breaking change**：Splash 包（`incoai/*-Splash`）**不再加载**，改为指向标准 MLX/GGUF 权重 + `incoai/*-DFlash2` 草稿。旧 `splash-qwen36-35b.conf` / `splash-qwen38-27b.conf` 已标 DEPRECATED。
 
-> **当前激活 = `splash-qwen36-35b-optiq.conf`**（Splash **1.5.0** + `mlx-community/Qwen3.6-35B-A3B-OptiQ-4bit`，2026-11-05 升级）：thinking on + **reasoning low + token budget 512**（2026-10-23 由 2048 收紧，0e35545；**文档口径以 conf 为准**）、**idle-release 120m**、**`--max-memory 28G`**（Metal 硬顶）、**`--max-cache-disk 16G`**。**1.5.0 实测**：质量门 **PASS 93.5%**（与 1.4.0 完全一致，无回归）/ decode **131–170 tok/s**（1.4.0 基线 116–132，**+15~30%**）/ 长上下文 decode：2–37K **115–136**、55K **81.8** tok/s（详见 `BENCHMARK.md`）/ state 命中 95.7%。配置明细见 [`docs/02-architecture-design/codebase-reference-20261017.md`](docs/02-architecture-design/codebase-reference-20261017.md) §三。
+> **当前激活配置以 `configs/active.conf` 软链与 `./manage.sh status` 实测为准**（遵守 `CLAUDE.md` 单一真相源约束，不在本文档硬编码活跃 conf 名称或模型参数）。历史参照（2026-10/11 曾用 `splash-qwen36-35b-optiq.conf`，2026-12 起主力已迁至 Splash + Qwen4-35B-A3B，最新四档 `reasoning_effort` 与基准数据见 [`docs/06-reference-metrics/BENCHMARK.md`](docs/06-reference-metrics/BENCHMARK.md)）。
 >
 > **2026-10-27 复测**（长会话混合负载口径，非 README SPEED-Bench）：prefill **1101–1154 tok/s** / decode **116–117 tok/s** / draft 接受率 **0.534–0.578** / TTFT p50 0.87s p95 8.68s。与上条 2026-10-21 标称口径不同不可直接对比。epoch 阈值 `PROXY_CTX_EPOCH_TRIGGER_TOKENS=150000` 按复测口径复核仍成立（冷 prefill ≈130s vs 466s 客户端死线 → 3.5× 余量，epoch 折叠实测 0 次、rerun gate PASS）→ **不要改 0（auto 会落到 29250，摧毁原决策目标）**。证据链见 [`docs/05-operations-changelog/epoch-trigger-threshold-drift-20261027.md`](docs/05-operations-changelog/epoch-trigger-threshold-drift-20261027.md)。
 
@@ -247,7 +247,7 @@ LLAMA_BASE_URL=http://127.0.0.1:8081/v1 PORT=4000 python3 anthropic_proxy.py
 
 | 层级 | 命令 | 依赖 | 说明 |
 |------|------|------|------|
-| 单元 | `bash test/run_tests.sh --unit` | 无 | `test/unit/test_*.py`，纯函数逻辑，51 个文件 1516 个用例（2026-09-02 实测），<15s |
+| 单元 | `bash test/run_tests.sh --unit` | 无 | `test/unit/test_*.py`，纯函数逻辑（2026-12-13 实测 109 个文件 ~2,343 用例；含 `LiveBackendGuard`），<20s |
 | 集成 | `bash test/run_tests.sh --integration` | 启动 mock backend | `test/integration/*.sh` + `mock_backend.py`，约 60s |
 | Promptfoo | `bash test/run_tests.sh --promptfoo` | 真实后端（:8081） | 固定 prompt 回归测试（9 个用例）；**影子代理环境**——从工作树启动独立代理（:4021，引擎关、状态隔离，测的是待提交代码），不打生产代理（2026-09-06，此前直打生产有三重缺陷：代码滞后/engine canonical 污染/生产状态扰动，见 `test/lib/promptfoo_env.sh` 头注） |
 | E2E | `bash test/run_tests.sh --e2e` | 运行中的代理 + 后端 | `test/e2e/*` |
@@ -268,10 +268,13 @@ LLAMA_BASE_URL=http://127.0.0.1:8081/v1 PORT=4000 python3 anthropic_proxy.py
 
 `.githooks/pre-commit` 默认运行：
 
-1. `--unit`
+1. `--unit`（含 `LiveBackendGuard`）
 2. `--signature`
 3. `--snapshot`
-4. 如果真实后端正在运行，额外运行 `--promptfoo` 快速模式（只跑 5 个核心用例；影子代理环境，批跑实验占用后端时会因排队变慢）
+4. `python3 tools/lint_shell_cjk_vars.py`（Shell 变量 CJK 粘连静态检查）
+5. `CTX_CASE_QUICK=1 bash test/run_tests.sh --ctx-case`（17 例快速档，批期安全）
+6. 如果真实后端正在运行且无在跑批次，额外运行 `--promptfoo` 快速模式（只跑 5 个核心用例；影子代理环境）
+7. `archmeta` 跨仓契约适应度检查（批期跳过 Promptfoo 时的早退与 `cf2`/`cf3` 范围校准见 `archmeta` `D-6`）
 
 安装：
 

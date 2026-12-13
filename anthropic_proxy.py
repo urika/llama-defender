@@ -1543,7 +1543,14 @@ class Handler(BaseHTTPRequestHandler):
                 _metrics_ctx.mc = None
 
     def _handle_messages(self, body):
-        """Pipeline-based message processing — 22 stages."""
+        """Pipeline-based message processing — 34 stages.
+
+        Architecture boundary (archmeta Phase 2 BC-2, 2026-12-13):
+        D2/D3 proxy owns protocol adaptation, cache alignment, context mechanics,
+        generic diagnostics, and hard safety rails. Do NOT add new task-planning,
+        workflow-orchestration, or external-IDE policy stages here — place D4
+        execution policy in agent_go.
+        """
         import trace_context
         # S-17/BR-4 录制面挂点 1: R 视图(改写前原 body)暂存——旁路 fail-open,
         # 默认关。_handle_messages 全仓唯一调用点在 do_POST, 微轮续流/H_BE
