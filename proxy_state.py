@@ -655,6 +655,12 @@ PROXY_PD_MICRO_TURN_MAX = int(os.environ.get(
 PROXY_PD_MICRO_TURN_HOLD_TEXT = os.environ.get(
     "PROXY_PD_MICRO_TURN_HOLD_TEXT",
     get_default("PROXY_PD_MICRO_TURN_HOLD_TEXT")).lower() in ("1", "true", "yes")
+# 修法②（2026-12-18，THINK 闭块重派）：思考已流出的响应也允许 ctx_recall 微轮
+# 自答——思考块先干净收尾（signature+stop，非截断），二轮块索引经
+# _micro_next_block_idx 接续。缺省关 = 2026-10-21 旧行为逐位不变。
+PROXY_PD_MICRO_TURN_THINK_REDISPATCH_ENABLED = os.environ.get(
+    "PROXY_PD_MICRO_TURN_THINK_REDISPATCH_ENABLED",
+    get_default("PROXY_PD_MICRO_TURN_THINK_REDISPATCH_ENABLED")).lower() in ("1", "true", "yes")
 
 # R19 上下文钉扎（X-Proxy-Pin-Context，集成契约 §3.3 冻结版 2026-09-02）
 PROXY_PIN_ENABLED = os.environ.get(
@@ -1548,6 +1554,9 @@ _RELOAD_SPEC = [
     # L-62(2026-09-30): 旁白文本持有——微轮自答对"文本+ctx_recall"响应同样可用
     # （默认 false：代码落地行为中立；激活=conf true + reload）
     ("PROXY_PD_MICRO_TURN_HOLD_TEXT", "PROXY_PD_MICRO_TURN_HOLD_TEXT", "bool", "false", "false"),
+    # 修法②(2026-12-18): 思考闭块重派——思考已流出不否决微轮（默认 false：行为中立；
+    # 激活=conf true + reload）
+    ("PROXY_PD_MICRO_TURN_THINK_REDISPATCH_ENABLED", "PROXY_PD_MICRO_TURN_THINK_REDISPATCH_ENABLED", "bool", "false", "false"),
     # P0(ii) ctx_recall 复发-交错计数（2026-09-30）
     ("PROXY_CTX_RECALL_STREAK_ENABLED", "PROXY_CTX_RECALL_STREAK_ENABLED", "bool", "true", "true"),
     ("PROXY_CTX_RECALL_STREAK_THRESHOLD", "PROXY_CTX_RECALL_STREAK_THRESHOLD", "int", "3", "3"),

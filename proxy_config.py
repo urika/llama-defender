@@ -1028,6 +1028,20 @@ CONFIG_REGISTRY = {
                "默认 false=代码落地不改变在役行为; 激活=conf 置 true + SIGHUP reload"
                "(无需重启, 与批界解耦)。",
     },
+    # 修法②（2026-12-18，THINK 闭块重派）：思考已流出不否决 ctx_recall 微轮——
+    # 思考块干净收尾（signature+stop）后重派，二轮块索引接续；出典=生产 2026-12-18
+    # OpenCode 会话（Qwen4 thinking 先发 ⇒ 10-21 规则关门 ⇒ 客户端 No such tool），
+    # mock 三模式复现（THINK=精确签名/FRAG=相邻缺陷/CLEAN=对照）。
+    "PROXY_PD_MICRO_TURN_THINK_REDISPATCH_ENABLED": {
+        "defaults": {"all": "false"},
+        "type": "bool", "scope": "reloadable",
+        "doc": "Micro-turn: allow ctx_recall self-answer even when reasoning "
+               "content was already streamed (thinking block is cleanly closed "
+               "with signature before re-dispatch; round-2 block indices "
+               "continue). Off = 2026-10-21 legacy (any streamed thinking ⇒ "
+               "path A via client error). 默认 false=行为中立; 激活=conf 置 "
+               "true + SIGHUP reload。",
+    },
 
     # ---- ctx_recall 复发-交错计数（P0(ii)，2026-09-30）----
     # 精确重复判据（consecutive，key=tool:args）对 ctx_recall 先天性失效：

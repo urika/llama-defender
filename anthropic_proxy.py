@@ -1828,6 +1828,12 @@ class Handler(BaseHTTPRequestHandler):
         #   thinking(若有) → text(若有) → tool_use…
         _emit_thinking = bool(getattr(_ps, "PROXY_EMIT_THINKING_BLOCKS", False))
         _next_block_idx = 0
+        # 修法②(2026-12-18, THINK 闭块重派): 微轮二轮块索引接续——一轮已干净
+        # 收尾思考块时，二轮从其后续索引继续（Anthropic 要求同一消息内块索引
+        # 连续递增，不接续会与一轮撞号）。
+        if _micro_continue:
+            _next_block_idx = int(getattr(self, "_micro_next_block_idx", 0) or 0)
+            self._micro_next_block_idx = 0
         _thinking_idx = None      # 已开启的 thinking 块索引；None=未开启
         _thinking_closed = False
         _text_idx = 0             # text 块索引，延迟到首个文本增量时分配
@@ -2286,9 +2292,25 @@ class Handler(BaseHTTPRequestHandler):
         # 工具调用本身同口径), 判不通过时在下面统一补发。
         # 2026-10-21: 已经发出 thinking 增量也算"已向客户端发射内容块"，
         # 微轮重派不得再触发（否则思考流会被 ctx_recall 的 follow-up 截断）
-        if (not text_block_started and _thinking_idx is None and not content_tools_pending
+        # 修法②(2026-12-18, THINK 闭块重派): 上行 10-21 规则在 reasoning 独立
+        # 成块后可以安全放开——思考块先干净收尾(signature_delta+stop, 客户端见
+        # 「完整思考」而非截断)，二轮块索引经 _micro_next_block_idx 接续再重派。
+        # 出典=生产 2026-12-18 OpenCode 会话(Qwen4 thinking 先发 ⇒ 本门槛关闭 ⇒
+        # ctx_recall 漏给无此工具的客户端报 No such tool)；mock 三模式复现
+        # (THINK=本路径精确签名/FRAG=旁白提前冲出的相邻缺陷/CLEAN=对照)。
+        # flag 关 = 10-21 旧行为逐位不变(缺省关, 行为中立)。
+        _think_redispatch_ok = bool(
+            getattr(_ps, "PROXY_PD_MICRO_TURN_THINK_REDISPATCH_ENABLED", False))
+        if (not text_block_started
+                and (_thinking_idx is None or _think_redispatch_ok)
+                and not content_tools_pending
                 and tool_calls_buffer
                 and getattr(_ps, "PROXY_PD_MICRO_TURN_ENABLED", False)):
+            if _thinking_idx is not None:
+                # 思考块干净收尾再重派；块索引管道供递归层(二轮)接续——
+                # 防二轮 content_block_start 与一轮思考块撞号。
+                _close_thinking_block()
+                self._micro_next_block_idx = _next_block_idx
             _dispatch = getattr(self, '_micro_recall_dispatch', None)
             if _dispatch is not None:
                 _follow = None
