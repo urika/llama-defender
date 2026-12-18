@@ -205,7 +205,7 @@ LLAMA_BASE_URL=http://127.0.0.1:8081/v1 PORT=4000 python3 anthropic_proxy.py
 
 > **1.3.1 breaking change**：Splash 包（`incoai/*-Splash`）**不再加载**，改为指向标准 MLX/GGUF 权重 + `incoai/*-DFlash2` 草稿。旧 `splash-qwen36-35b.conf` / `splash-qwen38-27b.conf` 已标 DEPRECATED。
 
-> **当前激活配置以 `configs/active.conf` 软链与 `./manage.sh status` 实测为准**（遵守 `CLAUDE.md` 单一真相源约束，不在本文档硬编码活跃 conf 名称或模型参数）。历史参照（2026-10/11 曾用 `splash-qwen36-35b-optiq.conf`，2026-12 起主力已迁至 Splash + Qwen4-35B-A3B，最新四档 `reasoning_effort` 与基准数据见 [`docs/06-reference-metrics/BENCHMARK.md`](docs/06-reference-metrics/BENCHMARK.md)）。
+> **当前激活配置以 `configs/active.conf` 软链与 `./manage.sh status` 实测为准**（遵守 `CLAUDE.md` 单一真相源约束，不在本文档硬编码活跃 conf 名称或模型参数）。历史参照（2026-10/11 曾用 `splash-qwen36-35b-optiq.conf`，2026-12 起主力已迁至 Splash + Qwen4-35B-A3B，最新四档 `reasoning_effort` 与基准数据见 [`docs/06-reference-metrics/BENCHMARK.md`](docs/06-reference-metrics/BENCHMARK.md)；2026-12-11 上下文阈值收紧＋`--idle-release` 缩短＋PLE/verify-rows 定案见 [`docs/05-operations-changelog/qwen4-35b-ctx-idle-tuning-20261211.md`](docs/05-operations-changelog/qwen4-35b-ctx-idle-tuning-20261211.md)）。
 >
 > **2026-10-27 复测**（长会话混合负载口径，非 README SPEED-Bench）：prefill **1101–1154 tok/s** / decode **116–117 tok/s** / draft 接受率 **0.534–0.578** / TTFT p50 0.87s p95 8.68s。与上条 2026-10-21 标称口径不同不可直接对比。epoch 阈值 `PROXY_CTX_EPOCH_TRIGGER_TOKENS=150000` 按复测口径复核仍成立（冷 prefill ≈130s vs 466s 客户端死线 → 3.5× 余量，epoch 折叠实测 0 次、rerun gate PASS）→ **不要改 0（auto 会落到 29250，摧毁原决策目标）**。证据链见 [`docs/05-operations-changelog/epoch-trigger-threshold-drift-20261027.md`](docs/05-operations-changelog/epoch-trigger-threshold-drift-20261027.md)。
 
@@ -499,10 +499,11 @@ git commit --no-verify               # 绕过所有钩子
 > 参数取舍：`--persistent-cache` 保留（有界 16G + writes 512M，比关掉快 ~10%，11-04 事故根因是无界缓存）；
 > `--max-memory 28G`（30G 实测无收益，且 256K ctx 下是 11-07 OOM 配置）。
 
-> **本地模型上下文上限（2026-11-07 核对：原生 / 配置 / 实测可用 三者分开看）**
+> **本地模型上下文上限（2026-11-07 核对；2026-12-11 增补 Qwen4-35B 行。原生 / 配置 / 实测可用 三者分开看）**
 >
 > | 模型 | 原生 `max_position_embeddings` | conf 配置 | 本机实测可用（28G 档） |
 > |---|---|---|---|
+> | Qwen4-35B-A3B UD-IQ4_XS（Splash） | 1M（conf 注） | `--max-context 256K` | **~214K tok 干净区**（214K→0 denied/normal；230K→请求仍完成但 `denied 131`＋pressure warning；代理阈值已按 ~206K/~210K 真实 token 收紧；证据见 `qwen4-35b-ctx-idle-tuning-20261211.md`） |
 > | Qwen3.8-27B（Splash） | 262,144 | `--max-context 256K` | **~105–130K tok**（13/53/106K 干净；211K → `denied 37`、Metal 25.2/28G） |
 > | Qwen3.6-35B-A3B-OptiQ（Splash） | 262,144 | `--max-context 256K` | 55K 已验证，更长待测 |
 > | Qwen3.6-35B-A3B-4bit（kapitsa） | 262,144 | `KAPITSA_CTX=262144` | 未测 |
@@ -512,9 +513,9 @@ git commit --no-verify               # 绕过所有钩子
 >
 > **三个口径别混用**：① 原生 = 模型训练上限；② conf 配置 = 引擎上限声明（Splash `--max-context` /
 > kapitsa `KAPITSA_CTX` / rapid-mlx `--context-length`）；③ **实测可用 = 受 KV/内存约束的真实上限**，
-> 27B 在 28G 下只有 ~105–130K tok，256K 只是声明值。rapid-mlx 系此前未写 `--context-length`，会按内存
+> 27B 在 28G 下只有 ~105–130K tok、Qwen4-35B ~214K tok，256K 只是声明值。rapid-mlx 系此前未写 `--context-length`，会按内存
 > fitted 出不同窗口 ⇒ 2026-11-07 三个 ornith conf 已补齐为 262144（行为确定化）。
-> 长上下文成本集中在**首次 prefill**（27B：551→387→252→189 tok/s 随长度衰减）；命中前缀后热 TTFT 仅 0.1–0.3s。
+> 长上下文成本集中在**首次 prefill**（27B：551→387→252→189 tok/s 随长度衰减；Qwen4-35B 1.7.8：150K/214K/230K → 1958/1861/1851 tok/s）；命中前缀后热 TTFT 仅 0.1–0.3s。
 
 > **代理侧会话缓存的退出机制**（2026-11-04，`session_cache.py`）：`_SESSION_LAST_MESSAGES`（每会话一份整份消息快照）
 > / `_LOOP_SESSION_STATE` / `_SESSION_REQUEST_COUNT` 三表由 `PROXY_SESSION_CACHE_TTL_S`（默认 3600s）、

@@ -675,6 +675,21 @@ SHORT decode: wall=0.37s  pred=112  decode=335.0  ttft=38ms  draft=98/97
 
 > 测量方法：预热请求排除冷启动（首请求 ~18 tok/s）；ladder 每点首部 nonce 破 Splash 前缀缓存（否则测出 6 万+ tok/s 缓存命中伪影）。测试期间有并行 agent 会话（55–63K token）与热节流循环，属真实负载口径。
 
+### 上下文干净区复测（2026-12-11，Splash 1.7.8 口径）
+
+> 高熵随机文本探针直连 `:8081`、不同臂不同种子破缓存、`/tokenize` 精确计数；完整数据与判读见 [`../05-operations-changelog/qwen4-35b-ctx-idle-tuning-20261211.md`](../05-operations-changelog/qwen4-35b-ctx-idle-tuning-20261211.md)。**与上方 12-06 基线（1.7.6，长上下文 130K ≈165s）口径不同不可直接对比**（引擎版本与臂构造均不同）。
+
+| prompt tokens | prefill | wall | denied | pressure | KV |
+|---:|---:|---:|---:|---|---:|
+| 149,889 | 1,958 tok/s | 78.2s | 0 | normal | 1.61 GiB |
+| 214,375 | 1,861 tok/s | 117.2s | **0** | **normal** | 2.28 GiB |
+| 230,102 | 1,851 tok/s | 126.6s | **131** | **warning** | 3.21 GiB |
+
+- **干净区止于 ~214K tok**（引擎声明 256K）：230K 请求仍全部完成（0 failed / 0 timeout）但进入 denied churn + pressure warning 劣化区 ⇒ 生产代理三项阈值已按 ~206K/~210K 真实 token 收紧（`PROXY_CHARS_SATURATION` / `PROXY_OOM_SAFE_CHARS` / `PROXY_OOM_SAFE_TOKENS`，SIGHUP 热生效）。
+- 内存：214K 时引擎 23.5 GiB（fixed 21.22 + KV 2.28），三档 0 failed / 0 timeout。
+- 附带定案：`--ple-memory` 512M **零收益**（SSD 权重读 126.8→128.4 MB 不降、prefill −1.9%、+313.5 MiB）不采纳；`--verify-rows` all/auto 无可测差异（保持 all）；KV spill 三档全 0 ⇒ `--max-cache-disk 16G` 非约束。
+- `--idle-release` 120m→30m：实测空闲释放 fixed 21.22→2.31 GiB（**18.91 GiB**），重载代价 +2.95s 一次性；活跃会话（每几分钟一请求）两值都不触发，收益集中在 30–120 min 真闲置窗口——恰为宿主最缺内存时段（同日 Pages free 81 MB / swap 3,997 MB）。
+
 
 ---
 

@@ -2089,9 +2089,15 @@ cmd_switch() {
     echo "  模型: $LLAMA_MODEL"
     if [[ "$LLAMA_BACKEND" == "rapid-mlx" ]]; then
         echo "  KV量化: $RAPID_MLX_KV_QUANTIZATION ($RAPID_MLX_KV_QUANT_BITS-bit)"
-    else
+    elif [[ "$LLAMA_BACKEND" == "llama-server" ]]; then
         echo "  上下文: $LLAMA_CTX"
         echo "  KV: K=$LLAMA_KV_K, V=$LLAMA_KV_V"
+    else
+        # 2026-12-11：LLAMA_KV_K/V 仅在 _start_llama_server() 被消费（--cache-type-k/v）；
+        # splash/kapitsa/dflash-mlx/mlx-vlm 都不消费，原先对它们打印属误导
+        # （如 splash 实际用引擎自带 --kv-format，默认 int8）。
+        echo "  上下文: $LLAMA_CTX"
+        echo "  KV: 由引擎自管（$LLAMA_BACKEND 不消费 LLAMA_KV_K/V）"
     fi
     echo "  采样: temp=$LLAMA_TEMP, top-p=$LLAMA_TOP_P"
     echo ""
@@ -2457,7 +2463,15 @@ cmd_current() {
         echo "  RAPID_MLX_ENABLE_PREFIX_CACHE=$RAPID_MLX_ENABLE_PREFIX_CACHE"
     else
         echo "  LLAMA_CTX=$LLAMA_CTX"
-        echo "  LLAMA_KV_K=$LLAMA_KV_K, LLAMA_KV_V=$LLAMA_KV_V"
+        if [[ "$LLAMA_BACKEND" == "llama-server" ]]; then
+            echo "  LLAMA_KV_K=$LLAMA_KV_K, LLAMA_KV_V=$LLAMA_KV_V"
+        else
+            # 2026-12-11：这两个变量仅 _start_llama_server() 消费（--cache-type-k/v）；
+            # splash/kapitsa/dflash-mlx/mlx-vlm 都不消费，引擎用自带 KV 格式
+            # （splash 为 --kv-format，默认 int8）。此处是环境变量原样转储，
+            # 标注「未生效」避免被误读为已应用（与 cmd_switch 的配置详情块同口径）。
+            echo "  LLAMA_KV_K=$LLAMA_KV_K, LLAMA_KV_V=$LLAMA_KV_V  # 未生效：$LLAMA_BACKEND 不消费（仅 llama-server 用 --cache-type-k/v）"
+        fi
     fi
     echo "  LLAMA_TEMP=$LLAMA_TEMP, LLAMA_TOP_P=$LLAMA_TOP_P"
     echo "  LLAMA_THINKING=$LLAMA_THINKING"
